@@ -42,6 +42,13 @@ final class FakeHost: InferenceHost, @unchecked Sendable {
             info?.contextTokens = contextTokens
         }
     }
+    /// Says what its runtime can't take, as a host does in `/conflux/0/host`.
+    func refuse(tools: Bool = false, unenforced: [String] = []) {
+        lock.withLock {
+            info?.refusesTools = tools
+            info?.unenforced = unenforced
+        }
+    }
     var availability: HostAvailability { get async { lock.withLock { state } } }
 
     func set(_ availability: HostAvailability) { lock.withLock { state = availability } }

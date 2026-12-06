@@ -345,14 +345,16 @@ worth looking at again after one.
 
 ### What `any` promises
 
-> **Status: planned** ([plan.md](plan.md#phase-4-more-runtimes-and-capabilities)).
+> **Status: partly built.** What the request needs is read and matched
+> before sending. Answers, groups and `local` are planned
+> ([plan.md](plan.md#phase-4-more-runtimes-and-capabilities)).
 
 `any`, and the terms joined to it, name a pool of models, and a pool is only
 as good as its weakest member. Today `any` reaches every model not held
 back: from the starter model to a 31B one, and from Apple's model's 4,096
-tokens to tens of thousands. A request finds out what a model can't do by
-being declined, which costs time, and a client can't tell beforehand which
-it will get. Paid remote endpoints, planned separately, can join the pool
+tokens to tens of thousands. A request found out what a model can't do by
+being declined, which cost time, until the gateway read what it needs, and a
+client still can't tell beforehand which model it will get. Paid remote endpoints, planned separately, can join the pool
 too, as backstops unless their owner sets otherwise.
 
 Gateways that serve many models to many clients have settled on a few
@@ -406,24 +408,34 @@ declined, cost nothing, and go to another host. The host also keeps
 sending `only_when_asked` as true, so an older gateway leaves it out of
 `any`.
 
-**What the request needs.** The gateway reads what a request's body needs
-and adds it to what the client asked for. These needs only narrow, and they
-apply to an exact ID as much as to `any`:
+**What the request needs.** *Built.* The gateway reads what a request's
+body needs and adds it to what the client asked for. These needs only
+narrow, and they apply to an exact ID as much as to `any`:
 
 - An image needs `vision`.
-- A request clearly too long for a model's context leaves that model out.
-  The size is the one [deadlines](#deadlines) use, from the text, its images
-  and `max_tokens`. It's rough, so a request that's close still goes, and is
-  declined and sent elsewhere as now.
+- A request clearly too long for a model's context leaves that model out:
+  a prompt of more than 1.25 times its context per slot, its text counted
+  as [deadlines](#deadlines) count it, at four characters a token. It's
+  rough, so a request that's close still goes, and is declined and sent
+  elsewhere as before. Images and `max_tokens` aren't counted: what an image
+  costs differs by model, and runtimes stop writing when the context is
+  full rather than decline.
 - A `response_format` that uses what a host can't enforce, such as
-  `pattern`, leaves that host out. Each host lists in `/conflux/0/host` what
-  its runtime can't enforce, since that differs by runtime and version.
-- `tools` leaves out hosts that refuse tools, such as Apple's model's.
+  `pattern`, leaves that host out. Each host lists in `/conflux/0/host` the
+  schema keywords its runtime can't enforce, in `unenforced`, since that
+  differs by runtime and version: `pattern` for llama.cpp in the app, and
+  for Apple's model `pattern`, `minLength`, `maxLength`, `format`, `allOf`
+  and `prefixItems`. An `items` that lists a schema for each place counts as
+  `prefixItems`, and a `format` that no runtime enforces, such as `email`,
+  counts as nothing. What only a host can see in a schema, such as one that
+  refers to itself, is still declined and sent elsewhere.
+- `tools` leaves out hosts that refuse tools, such as Apple's model's,
+  which says so with `refuses_tools` in `/conflux/0/host`.
 
 When no served model meets them, the request fails at once, with `400` and
 `error.code` set to `unsupported_by_model`, naming what nothing served,
 rather than being tried and declined. A peer from before this lists nothing,
-and is taken to accept schemas and tools, as now.
+and is taken to accept schemas and tools, as before.
 
 **Groups.** A tag is a group: the models the owner tagged with it, which
 `any+<tag>` reaches. `/v1/models` lists each group, in `groups` beside
@@ -733,7 +745,10 @@ device, `apple` for Apple's model.
   (`hardware`, below), and `generation`, which counts its status changes.
   The model carries its `contextTokens` per slot, its `tags` and
   `onlyWhenAsked` as well ([Capabilities and tags](#capabilities-and-tags)),
-  the last two left out when empty or false. A gateway from before them
+  the last two left out when empty or false, and, left out the same way,
+  `refusesTools` and the schema keywords its runtime can't enforce,
+  `unenforced` ([What `any` promises](#what-any-promises)). A host from
+  before those two is taken to accept tools and every schema. A gateway from before them
   ignores all three, and sends a held-back model requests for `any` until
   it's updated. A host from before them has no tags, holds nothing back,
   and gives no context, so no `context-<N>k` request reaches it. A change

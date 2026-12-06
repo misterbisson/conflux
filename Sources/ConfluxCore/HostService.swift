@@ -324,6 +324,9 @@ final class HostService: Sendable {
             return reply(max(500, status), "failed", ChatCompletionResult.error(message, type: "server_error"))
         case .unknownModel(let message):
             return reply(503, "unavailable", ChatCompletionResult.error(message, type: "server_error"))
+        case .unsupported(let message):
+            // A gateway's answer, which a host's requests never get.
+            return reply(400, "unsuitable", ChatCompletionResult.error(message, code: "unsupported_by_model"))
         case .draining(let retryAfter):
             // A gateway's answer, which a host's requests never get.
             return reply(503, "unavailable", ChatCompletionResult.error("draining", type: "server_error"),

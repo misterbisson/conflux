@@ -91,7 +91,8 @@ public final class AppleModelHost: ResizableHost, @unchecked Sendable {
         self.recheck = recheck
         identity = ModelInfo(id: modelID, capabilities: [.text, .vision], fingerprint: Self.fingerprint,
                              maxImageDimension: maxImageDimension, contentFilter: true,
-                             contextTokens: Self.contextTokens)
+                             contextTokens: Self.contextTokens, refusesTools: true,
+                             unenforced: AppleModelSchema.unenforced)
     }
 
     /// Its context, images included, on macOS 27.0 and iPadOS 27.0. The

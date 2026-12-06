@@ -24,6 +24,13 @@ public struct ModelInfo: Sendable, Equatable, Codable {
     /// Whether the owner holds the model back, so it answers only requests
     /// that name it or one of its tags (`ModelChoice.Needs`).
     public var onlyWhenAsked: Bool
+    /// Whether its runtime refuses requests that send `tools`, as Apple's
+    /// model's session, built with none, does (`RequestNeeds`).
+    public var refusesTools: Bool
+    /// The JSON Schema keywords its runtime can't enforce in a
+    /// `response_format` schema, sorted, so a request whose schema uses one
+    /// goes to another model (`RequestNeeds`).
+    public var unenforced: [String]
 
     public enum Capability: String, Sendable, Codable, CaseIterable {
         case text, vision
@@ -31,7 +38,7 @@ public struct ModelInfo: Sendable, Equatable, Codable {
 
     public init(id: String, capabilities: Set<Capability>, fingerprint: String, maxImageDimension: Int? = nil,
                 contentFilter: Bool = false, contextTokens: Int? = nil, tags: [String] = [],
-                onlyWhenAsked: Bool = false) {
+                onlyWhenAsked: Bool = false, refusesTools: Bool = false, unenforced: [String] = []) {
         self.id = id
         self.capabilities = capabilities
         self.fingerprint = fingerprint
@@ -40,10 +47,13 @@ public struct ModelInfo: Sendable, Equatable, Codable {
         self.contextTokens = contextTokens
         self.tags = tags
         self.onlyWhenAsked = onlyWhenAsked
+        self.refusesTools = refusesTools
+        self.unenforced = Set(unenforced).sorted()
     }
 
     enum CodingKeys: String, CodingKey {
         case id, capabilities, fingerprint, maxImageDimension, contentFilter, contextTokens, tags, onlyWhenAsked
+        case refusesTools, unenforced
     }
 
     public init(from decoder: any Decoder) throws {
@@ -60,10 +70,15 @@ public struct ModelInfo: Sendable, Equatable, Codable {
         // A peer from before tags has none, and holds nothing back.
         tags = try container.decodeIfPresent([String].self, forKey: .tags) ?? []
         onlyWhenAsked = try container.decodeIfPresent(Bool.self, forKey: .onlyWhenAsked) ?? false
+        // A peer from before these were reported says nothing, and is taken
+        // to accept tools and every schema, as it was.
+        refusesTools = try container.decodeIfPresent(Bool.self, forKey: .refusesTools) ?? false
+        unenforced = Set(try container.decodeIfPresent([String].self, forKey: .unenforced) ?? []).sorted()
     }
 
     /// Leaves out tags when there are none, and holding back when it's off,
-    /// so a model the owner hasn't labelled reads as it did before them.
+    /// so a model the owner hasn't labelled reads as it did before them. So
+    /// too refusing tools, and what its runtime can't enforce.
     public func encode(to encoder: any Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(id, forKey: .id)
@@ -74,6 +89,8 @@ public struct ModelInfo: Sendable, Equatable, Codable {
         try container.encodeIfPresent(contextTokens, forKey: .contextTokens)
         if !tags.isEmpty { try container.encode(tags, forKey: .tags) }
         if onlyWhenAsked { try container.encode(onlyWhenAsked, forKey: .onlyWhenAsked) }
+        if refusesTools { try container.encode(refusesTools, forKey: .refusesTools) }
+        if !unenforced.isEmpty { try container.encode(unenforced, forKey: .unenforced) }
     }
 
     /// The same model, labelled as its owner says.
@@ -293,8 +310,18 @@ public struct ModelChoice: Sendable, Equatable {
 
     /// In the client's order of preference.
     public var options: [Option]
+    /// What the request's body needs, which narrows every option.
+    public var requires: RequestNeeds
 
-    public init(options: [Option]) { self.options = options }
+    public init(options: [Option], requires: RequestNeeds = RequestNeeds()) {
+        self.options = options
+        self.requires = requires
+    }
+
+    /// The same, narrowed to models that can take a request with this body.
+    public func requiring(_ needs: RequestNeeds) -> ModelChoice {
+        ModelChoice(options: options, requires: needs)
+    }
 
     /// `Conflux-Models` wins when present. Otherwise `model`, where an empty
     /// or missing value accepts any model.
@@ -308,11 +335,18 @@ public struct ModelChoice: Sendable, Equatable {
             names = ["any"]
         }
         options = names.map { name in Needs(name).map(Option.needs) ?? .exact(name) }
+        requires = RequestNeeds()
     }
 
     /// The position of the first option this model satisfies, or nil if none
-    /// does. Lower is more preferred.
+    /// does or it can't take what the body needs. Lower is more preferred.
     public func rank(_ model: ModelInfo) -> Int? {
+        guard requires.accepts(model) else { return nil }
+        return named(model)
+    }
+
+    /// As `rank`, by the options alone, whatever the body needs.
+    public func named(_ model: ModelInfo) -> Int? {
         options.firstIndex { $0.accepts(model) }
     }
 }

@@ -17,6 +17,9 @@ public enum Outcome: Sendable, Equatable {
     case failed(status: Int, message: String)
     /// No host has served a model this request accepts: 404.
     case unknownModel(String)
+    /// Models it accepts are served, but none can take what its body needs,
+    /// such as an image or `tools`: 400, `unsupported_by_model`, at once.
+    case unsupported(String)
     /// This gateway is draining: it finishes what clients already sent it
     /// and takes nothing new. 503.
     case draining(retryAfter: Int)
@@ -862,7 +865,12 @@ public actor Scheduler {
 
     func execute(_ body: Data, choice: ModelChoice, deadline: Date?) async -> Outcome {
         func remaining() -> TimeInterval? { deadline.map { $0.timeIntervalSinceNow - config.margin } }
-        let size = RequestSize(body)
+        // What the body needs narrows every choice below, so the request
+        // goes only to models that can take it (docs/design.md, What `any`
+        // promises).
+        let needs = RequestNeeds(body)
+        let choice = choice.requiring(needs)
+        let size = needs.size
 
         let eligible = entries.values.filter { $0.model.map { choice.rank($0) != nil } ?? false }
         // Stop waiting once there'd be no time left to run on even the
@@ -873,6 +881,13 @@ public actor Scheduler {
         if eligible.isEmpty {
             if seen.values.contains(where: { choice.rank($0) != nil }) {
                 return unavailable(retryAfter: 30, "no host serving an accepted model is running")
+            }
+            // Models it names are served, but none can take what it sends:
+            // say so now, rather than send it to be declined.
+            let named = (entries.values.compactMap(\.model) + seen.values).filter { choice.named($0) != nil }
+            if !named.isEmpty {
+                rejectedCount += 1
+                return .unsupported(needs.unmetMessage(by: named))
             }
             return .unknownModel(describe(choice))
         }
@@ -1478,7 +1493,7 @@ public actor Scheduler {
         }
         guard typical > 0 else { return 2 }
         if soonest == .infinity { soonest = 0 }
-        let ahead = Double(waiting.filter { $0.pinned == nil && $0.choice == choice }.count) / Double(capacity)
+        let ahead = Double(waiting.filter { $0.pinned == nil && $0.choice.options == choice.options }.count) / Double(capacity)
         return min(60, max(1, Int((soonest + ahead * typical).rounded(.up))))
     }
 
