@@ -1132,10 +1132,11 @@ It's still treated as paid: conflux can't tell what the proxy spends.
 ### Keys
 
 **Each key is kept in the keychain as `ThisDeviceOnly`**, never synced, on
-the Mac that added the endpoint. It's never written to a log, the mesh log,
-`/health` or the window, and never sent to a peer. Built from source, with
-no keychain, it's in a file only the user can read, like the gateway's
-token.
+the Mac that added the endpoint, and readable after the first unlock, so the
+gateway can use it while the Mac is locked. It's never written to a log, the
+mesh log, `/health` or the window, and never sent to a peer. Built from
+source, with no keychain, it's in a file only the user can read, like the
+gateway's token.
 
 ### This Mac only, or shared
 

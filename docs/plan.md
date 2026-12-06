@@ -466,9 +466,9 @@ loopback in front of a proxy included.
    `llama-server`, without a process to run. The Bedrock (Mantle),
    OpenRouter (with `require_parameters`) and custom presets; fields added
    to every request; the models the owner enables, with their settings and
-   tags; the key in the keychain as `ThisDeviceOnly`; IDs as
-   `<endpoint>/<model>`, a `remote:` fingerprint, `paid` in `/v1/models`,
-   and no hardware. Upstream answers mapped as the design's table says,
+   tags; the key in the keychain as `ThisDeviceOnly`, readable after first
+   unlock; IDs as `<endpoint>/<model>`, a `remote:` fingerprint, `paid` in
+   `/v1/models`, and no hardware. Upstream answers mapped as the design's table says,
    including the check that JSON parses. The self-check when a model is
    added or changed, remembered. The rate in requests per minute and the
    daily cap, set by the owner when an endpoint is added, and slots set from
