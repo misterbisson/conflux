@@ -245,6 +245,10 @@ conflux never decides that one model is "better" than another. Substitution
 happens only as far as the client allows, and the response always names what
 actually ran.
 
+What a request accepts is planned to narrow to what its body needs, and the
+owner to decide when each model answers a request that doesn't name it
+([What `any` promises](#what-any-promises)).
+
 ### Capabilities and tags
 
 > **Status: built**, with a request's expected time from its size
@@ -303,7 +307,9 @@ requests that name it, or name one of its tags. It answers none of the
 `any` aliases, nor a request for facts alone, such as `any+vision` or
 `any+context-32k`. A slow model's slots then stay free for the requests
 that need it, much as `content_filter` keeps Apple's model out of the
-`-unfiltered` aliases.
+`-unfiltered` aliases. Holding back is planned to become one of three
+settings, beside answering any request and answering as a backstop
+([What `any` promises](#what-any-promises)).
 
 **Where tags are set.** On the device that serves the model, beside its
 other settings: the model file's, and Apple's model's, kept by the model's
@@ -335,6 +341,101 @@ work over many items, and its host refuses tools. The starter model starts
 with no tags, since it proves the plumbing rather than the answers. Apple's
 model changes with OS updates, its fingerprint with them, so its tags are
 worth looking at again after one.
+
+### What `any` promises
+
+> **Status: planned** ([plan.md](plan.md#phase-4-more-runtimes-and-capabilities)).
+
+`any`, and the terms joined to it, name a pool of models, and a pool is only
+as good as its weakest member. Today `any` reaches every model not held
+back: from the starter model to a 31B one, and from Apple's model's 4,096
+tokens to tens of thousands. A request finds out what a model can't do by
+being declined, which costs time, and a client can't tell beforehand which
+it will get. Paid remote endpoints, designed separately, would join the
+pool too.
+
+Gateways that serve many models to many clients have settled on a few
+rules, and conflux follows them:
+
+- **The owner sets what a name reaches, and a request can only narrow it.**
+  LiteLLM's model groups, Vercel's virtual models, OpenRouter's presets and
+  Azure's model router all work this way. In conflux the owner's tags are
+  the groups, and each model's **Answers** setting says when it answers.
+- **A floating name says so.** Every name starting `any` floats. An exact ID
+  never does, `apple-on-device` aside ([Runtimes](#runtimes)). The response
+  always names what ran.
+- **Check before sending.** What a request's body needs is matched before it
+  goes to a host, as `require_parameters` does in OpenRouter and Azure,
+  rather than found out from a refusal. Refusals still go to another host,
+  as a safety net.
+- **Honor the owner.** If the owner lets a model answer `any`, paid or not,
+  it does. conflux gives the owner ways to shape that, and clients ways to
+  narrow it, and overrules neither.
+
+**Answers.** Each model has one of three settings, beside its tags, in place
+of the switch that holds it back:
+
+| Answers | The model takes |
+|---|---|
+| Any request it meets | Every request whose terms it meets. The default for a model file |
+| Only when asked | Its ID, and requests naming one of its tags, never `any` or a request for facts alone. What holding back does today |
+| As a backstop | Requests it meets, but only when no other host the request accepts can take it in time: another model declined it, none is serving, or waiting for a slot would miss the deadline. The default for a paid endpoint |
+
+A backstop comes after every other host the request accepts, whichever
+choice in `Conflux-Models` that host meets, so a client that accepts a
+local model anywhere in its list gets that before a backstop. Between
+backstops, the client's order holds, then the quickest. Overflow is
+deliberate: a batch larger than the local slots can finish in time spills
+over to the backstop, which is what it's for. What limits a paid backstop is
+its budget, an amount for a period that the owner sets on the endpoint. Once
+it's spent, the endpoint answers nothing until the next period. conflux
+still ranks no models: which models are backstops is the owner's choice.
+`/health` counts what each backstop answered, and why.
+
+A host sends its setting in `/conflux/0/host`, and keeps sending
+`only_when_asked` for older gateways, true for a backstop too. A gateway
+that doesn't know backstops then treats one as held back, never as a model
+that answers everything.
+
+**What the request needs.** The gateway reads what a request's body needs
+and adds it to what the client asked for. These needs only narrow, and they
+apply to an exact ID as much as to `any`:
+
+- An image needs `vision`.
+- A request clearly too long for a model's context leaves that model out.
+  The size is the one [deadlines](#deadlines) use, from the text, its images
+  and `max_tokens`. It's rough, so a request that's close still goes, and is
+  declined and sent elsewhere as now.
+- A `response_format` that uses what a host can't enforce, such as
+  `pattern`, leaves that host out. Each host lists in `/conflux/0/host` what
+  its runtime can't enforce, since that differs by runtime and version.
+- `tools` leaves out hosts that refuse tools, such as Apple's model's.
+
+When no served model meets them, the request fails at once, with `400` and
+`error.code` set to `unsupported_by_model`, naming what nothing served,
+rather than being tried and declined. A peer from before this lists nothing,
+and is taken to accept schemas and tools, as now.
+
+**Groups.** A tag is a group: the models the owner tagged with it, which
+`any+<tag>` reaches. `/v1/models` lists each group with what all its members
+guarantee: their IDs, the smallest context among them, whether every one
+reads images, and whether any filters content, answers as a backstop, costs
+money or runs off the owner's devices. A client sees before sending that
+`any+editorial` may reach a paid endpoint, or that `any` holds a model with
+4,096 tokens.
+
+**`local`.** A term for models served on the owner's devices, never a remote
+endpoint. Once an owner puts a remote endpoint in `any`, a client whose data
+must stay on those devices, such as personal photographs, or whose work
+mustn't cost money, asks for `any+local`. `local` is reserved from then on,
+and an owner's tag already named that is shown as one to rename.
+
+**Compatibility.** Every name a client sends today keeps its meaning. Bare
+`any` still reaches every model not set to answer only when asked, a missing
+`model` still means `any`, and the four aliases stay. What changes is that a
+model never gets a request it couldn't have answered, and backstops answer
+last. An owner's list of what each paired client may reach, as LiteLLM and
+OpenRouter put on keys, is for later.
 
 ### Hosts pull, the gateway holds a short queue
 
@@ -938,3 +1039,6 @@ These are rough estimates, to be replaced by measurements:
 - **Discovery without internet.** Whether apple-iroh's local-network discovery
   is enough for a LAN-only mesh when the internet is down.
 - **Meshes shared between people**: trust beyond one Apple Account.
+- **A remote endpoint's facts.** Whether its context and image support come
+  from the endpoint, or the owner enters them, which would break the rule
+  that facts are read, never set ([What `any` promises](#what-any-promises)).
