@@ -390,7 +390,11 @@ choice in `Conflux-Models` that host meets, so a client that accepts a
 model that isn't a backstop anywhere in its list gets that before a
 backstop. Between backstops, the client's order holds, then the quickest.
 Overflow is deliberate: a batch larger than the other hosts can finish in
-time spills over to the backstop, which is what it's for. What limits a
+time spills over to the backstop, which is what it's for. **A request with
+no deadline never overflows.** It waits for the other hosts, as it does
+now, and goes to a backstop only when every other one declined it or none
+is serving. Only a client that says how long it can wait lets a backstop
+take work the mesh would finish later. What limits a
 paid backstop is its rate, in requests per minute, and its daily cap on
 requests, both of which its owner must set. conflux still ranks no models:
 which models are backstops is the owner's choice.
@@ -1072,7 +1076,8 @@ owner chooses which:
   only when no other host they accept can take them in time: every other one
   declined, or would miss the deadline waiting for a slot, or none is
   serving. The mesh's own models come first, and a batch larger than they
-  can finish in time spills over, within the endpoint's limits.
+  can finish in time spills over, within the endpoint's limits. A request
+  with no deadline never spills over: it waits for the mesh.
 - **Only when asked**, for a model the owner wants reached only by its ID or
   its tags.
 - **Any request it meets**, for an owner who would rather use it like the

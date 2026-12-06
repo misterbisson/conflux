@@ -277,9 +277,10 @@ contribution is measured against the effort of keeping it there.
        or as a backstop. In the app in place of the switch that holds a
        model back, and `conflux serve --answers any|asked|backstop`, with
        `--only-when-asked` kept as `asked`. Backstops after every other host
-       a request accepts, overflow included, with `Conflux-Backstop` saying
-       why and `/health` counting it. A backstop declines requests a gateway
-       didn't mark for it, so an older gateway can't send it work first. An
+       a request accepts, overflow included for requests with a deadline
+       and never without one, with `Conflux-Backstop` saying why and
+       `/health` counting it. A backstop declines requests a gateway didn't
+       mark for it, so an older gateway can't send it work first. An
        iPad keeps its defaults until its app can set tags.
      - **Groups in `/v1/models`**, in `groups` beside `data`, each tag with
        its members and what all of them guarantee, and the `local` fact.

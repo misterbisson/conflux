@@ -393,9 +393,10 @@ take ([Send a deadline](#send-a-deadline)).
 - **The owner decides which models answer `any`**, paid remote endpoints
   included, and which answer only as a backstop: when no other model your
   request accepts can take it in time, because every other one declined it
-  or is too busy for your deadline, or none is serving. Accepting a model
-  that isn't a backstop anywhere in `Conflux-Models` puts it ahead of every
-  backstop. Naming a backstop's exact ID reaches it directly.
+  or is too busy for your deadline, or none is serving. Without a deadline,
+  being busy never sends your request to a backstop: it waits, as now.
+  Accepting a model that isn't a backstop anywhere in `Conflux-Models` puts
+  it ahead of every backstop. Naming a backstop's exact ID reaches it directly.
 - **An answer from a backstop says so**, in `Conflux-Backstop`: `declined`,
   `deadline` or `unavailable`, for why it went there.
 - **Ask for `any+local`** when the work mustn't leave the owner's devices,
