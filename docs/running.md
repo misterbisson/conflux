@@ -226,6 +226,84 @@ hosts in every gateway in the mesh. A peer still running a conflux from
 before 0.10 shows its first host only, the model file's, or Apple's model
 when it has no model file.
 
+### Paid endpoints
+
+A gateway can also send requests to a paid, OpenAI-compatible API: Amazon
+Bedrock through its Mantle endpoint, OpenRouter, or any URL, such as a
+proxy you run on loopback ([design.md](design.md#paid-endpoints)). **Every
+request to one leaves this Mac and costs money.** For now a paid model
+answers only requests that name its exact ID, such as
+`bedrock/vendor.model-id`, never `any`, an alias or a tag, and only this
+Mac's gateway uses it.
+
+In the window, under **Gateway**, **Paid endpoints**, choose **Add
+Endpoint** and a preset:
+
+- **Amazon Bedrock** fills in the URL from the region,
+  `https://bedrock-mantle.<region>.api.aws/openai/v1/chat/completions`, and
+  adds `service_tier`, `flex`, `default` or `priority`, to every request.
+  Use a long-term Bedrock API key: short-term ones expire within hours.
+- **OpenRouter** sends to `https://openrouter.ai/api/v1/chat/completions`
+  and adds `provider` with `require_parameters: true`, and, if you name
+  providers, `order` and `allow_fallbacks: false` to pin them.
+- **Custom** takes any URL, with a key or none.
+
+Then paste the key, set **Requests a minute** and **Requests a day**, both
+required, and enable each model you want reached, with its ID upstream,
+whether it reads images, its context and tags. The fields added to every
+request can be edited as JSON; a request's own fields are kept, and `model`
+becomes the model's ID upstream. Each model is served as
+`<endpoint name>/<ID upstream>`, and its row shows how it stands. The key is
+kept in the keychain, this Mac only, and readable while the Mac is locked,
+so the gateway can use it then. It's never shown again, logged, in
+`/health`, or sent to a peer.
+
+A new or changed model, or a new key, is checked once, with three short
+paid requests, the [self-check](#if-the-self-check-fails), and the result
+is remembered: unchanged, it isn't checked again at the next launch. A
+model that fails isn't served. Nothing else is sent to see whether an
+endpoint is up.
+
+When an endpoint has used its requests for the minute, its models are
+Busy until the next is allowed; for the day, Paused until local midnight,
+saying "daily limit reached". The day's count is kept when conflux quits.
+A request that can't wait for the next allowed request inside its deadline
+gets `429` with `Retry-After` at once. An endpoint that answers `429` itself
+is left alone until its `Retry-After`, or for a second doubling to a minute.
+A refused key fails its models until you change the key. Slots, how many
+requests each model runs at once, are worked out from the rate and the
+model's typical time unless you set them.
+
+With `conflux serve`, which has no keychain, list endpoints in a JSON file
+and pass `--endpoints <file>`. Each key goes in a file only you can read,
+named by `key_file`, relative to the endpoints file or absolute:
+
+```json
+[
+  {"preset": "bedrock-mantle", "region": "us-west-2", "service_tier": "flex",
+   "requests_per_minute": 10, "requests_per_day": 500, "key_file": "bedrock.key",
+   "models": [{"id": "<model ID upstream>", "capabilities": ["vision"],
+               "context_tokens": 32768, "tags": ["image-description"]}]},
+  {"preset": "openrouter", "providers": ["<provider>"],
+   "requests_per_minute": 5, "requests_per_day": 100, "key_file": "openrouter.key",
+   "models": [{"id": "<vendor>/<model>"}]},
+  {"name": "proxy", "url": "http://127.0.0.1:4000/v1/chat/completions", "uses_key": false,
+   "requests_per_minute": 60, "requests_per_day": 1000, "models": [{"id": "<model>"}]}
+]
+```
+
+```bash
+chmod 600 bedrock.key openrouter.key
+```
+
+What a preset fills in may be left out: a Bedrock endpoint's `url` and
+`fields` come from `region` and `service_tier`, OpenRouter's from
+`providers`. `name` defaults to the preset's, `bedrock`, `openrouter` or
+`custom`. Each model may also say `max_image_dimension` and
+`content_filter`, which is true unless you say otherwise, since most
+providers moderate. `slots` sets an endpoint's slots, and `fields` its
+fields, in full.
+
 ## Pointing a client at it
 
 - **Endpoint:** `http://127.0.0.1:8090/v1`. Change the port with `--port`.
@@ -405,9 +483,9 @@ writes its log in its app's container too, where nothing reads it yet.
 |---|---|
 | Starting | Identifying the model, loading it, or checking that it reads its input |
 | Ready | Has a free slot |
-| Busy | Every slot is in use. New requests wait briefly, then get `429` |
+| Busy | Every slot is in use, or a paid endpoint has used the minute's requests. New requests wait briefly, then get `429` |
 | Draining | Finishing what's running, taking nothing new |
-| Paused | Taking nothing: by its owner, or because the Mac is too hot or short of memory |
+| Paused | Taking nothing: by its owner, because the Mac is too hot or short of memory, or a paid endpoint's daily limit is reached |
 | Failed | Can't serve until something changes: see the reason shown, and the log |
 
 When the Mac gets hot or short of memory, or Low Power Mode is on, the host
@@ -679,6 +757,9 @@ conflux's own folder, where copied models go.
 | `llama-server` log, with that runtime | `~/Library/Logs/conflux/llama-server.log` |
 | [Mesh log](#the-mesh-log), and the one before it | `~/Library/Logs/conflux/mesh.log`, `mesh.log.1`; `mesh-<identity>.log` for another `--identity` |
 | Model file hashes, cached | `~/Library/Caches/conflux/hashes.json` |
+| Paid endpoints' keys | The keychain, this Mac only; with `conflux serve`, each endpoint's `key_file` |
+| Paid endpoints' requests today | `~/Library/Application Support/conflux/endpoint-usage.json` |
+| Paid models' self-check results | `~/Library/Application Support/conflux/endpoint-checks.json`, against a hash of what each checked |
 
 Those are for conflux built from source. The TestFlight app keeps the same
 files inside its container, under

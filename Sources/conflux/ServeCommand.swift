@@ -5,7 +5,8 @@ import Foundation
 enum ServeCommand {
     static let usage = """
     usage: conflux                  open the window
-           conflux serve [--model PATH] [--apple-model] [--peer ID ...] [options] [-- llama-server arguments]
+           conflux serve [--model PATH] [--apple-model] [--peer ID ...] [--endpoints FILE] [options]
+                         [-- llama-server arguments]
            conflux token [--rotate] print the gateway's bearer token
            conflux id [--identity NAME]
                                     print this device's endpoint ID, for peers
@@ -14,7 +15,8 @@ enum ServeCommand {
                                     coming and going, and what each did
 
     serve: run the gateway on 127.0.0.1, serve a model file, Apple's
-    on-device model or both, and use peers'. It needs a model, peers, or both.
+    on-device model or both, and use peers' and paid endpoints'. It needs a
+    model, peers or endpoints.
 
       --model PATH            GGUF model file
       --mmproj PATH           multimodal projector, for vision models
@@ -48,6 +50,11 @@ enum ServeCommand {
                               Repeat for more. Peers have to name each other.
       --identity NAME         which of this Mac's device keys to use (default
                               "default"), so two nodes can run on one Mac
+      --endpoints FILE        paid, OpenAI-compatible endpoints, as JSON (see
+                              docs/running.md). Each request to one costs
+                              money, and a paid model answers only its exact
+                              ID. Each endpoint's key goes in a key_file only
+                              you can read (chmod 600).
 
     Arguments after -- go to llama-server, with --runtime llama-server.
     """
@@ -67,7 +74,7 @@ enum ServeCommand {
         var index = 0
         let valued: Set<String> = ["--model", "--mmproj", "--slots", "--ctx-per-slot", "--max-image-dimension",
                                    "--port", "--llama-server", "--image-min-tokens", "--runtime", "--identity",
-                                   "--apple-slots", "--tags", "--apple-tags"]
+                                   "--apple-slots", "--tags", "--apple-tags", "--endpoints"]
         while index < args.count {
             let arg = args[index]
             if arg == "--" {
@@ -94,8 +101,9 @@ enum ServeCommand {
         }
         let model = values["--model"]
         let apple = flags.contains("--apple-model")
-        guard model != nil || apple || !peers.isEmpty else {
-            throw UsageError("give a --model, --apple-model, a --peer, or more than one")
+        let endpoints = try values["--endpoints"].map(endpoints(in:)) ?? []
+        guard model != nil || apple || !peers.isEmpty || !endpoints.isEmpty else {
+            throw UsageError("give a --model, --apple-model, a --peer, --endpoints, or more than one")
         }
         if values["--apple-slots"] != nil && !apple { throw UsageError("--apple-slots needs --apple-model") }
         if values["--apple-tags"] != nil && !apple { throw UsageError("--apple-tags needs --apple-model") }
@@ -152,8 +160,41 @@ enum ServeCommand {
         }
         if let tags = try tags("--apple-tags") { labels[AppleModelHost.alias] = ModelLabels(tags: tags) }
         let settings = NodeSettings(host: host, port: UInt16(port), requireToken: !flags.contains("--no-token"),
-                                    peers: peers, appleModel: appleModel, labels: labels)
+                                    peers: peers, appleModel: appleModel, labels: labels, endpoints: endpoints)
         return Options(settings: settings, identity: values["--identity"] ?? "default", known: known)
+    }
+
+    /// Paid endpoints from a file, each sound, and each that takes a key
+    /// reading it from a file: there's no keychain here.
+    static func endpoints(in path: String) throws -> [Endpoint] {
+        let endpoints: [Endpoint]
+        do {
+            endpoints = try Endpoint.load(from: URL(fileURLWithPath: path))
+        } catch let error as DecodingError {
+            throw UsageError("--endpoints: \(path) isn't endpoints: \(Self.describe(error))")
+        } catch {
+            throw UsageError("--endpoints: can't read \(path): \(error.localizedDescription)")
+        }
+        if let problem = Endpoint.problems(endpoints).first { throw UsageError("--endpoints: \(problem)") }
+        for endpoint in endpoints {
+            if endpoint.usesKey && endpoint.keyFile == nil {
+                throw UsageError("--endpoints: \(endpoint.name) needs a key_file, or \"uses_key\": false")
+            }
+            if endpoint.models.isEmpty { throw UsageError("--endpoints: \(endpoint.name) enables no models") }
+        }
+        return endpoints
+    }
+
+    static func describe(_ error: DecodingError) -> String {
+        switch error {
+        case .keyNotFound(let key, let context):
+            context.debugDescription.isEmpty || context.debugDescription.hasPrefix("No value")
+                ? "\(key.stringValue) is missing" : context.debugDescription
+        case .typeMismatch(_, let context), .valueNotFound(_, let context), .dataCorrupted(let context):
+            ([context.codingPath.map(\.stringValue).joined(separator: ".")].filter { !$0.isEmpty }
+                + [context.debugDescription]).joined(separator: ": ")
+        @unknown default: "\(error)"
+        }
     }
 
     struct UsageError: Error, CustomStringConvertible {
@@ -195,6 +236,11 @@ enum ServeCommand {
         say(settings.requireToken ? "token: conflux token (stored at \(TokenStore.defaultURL.path))"
             : "no token required: any process on this Mac can use the gateway")
         if let log = node.logURL { say("llama.cpp log: \(log.path)") }
+        for endpoint in settings.endpoints {
+            say("paid endpoint \(endpoint.name): \(endpoint.requestsPerMinute) requests a minute, "
+                + "\(endpoint.requestsPerDay) a day; reached only by "
+                + endpoint.models.map { "\(endpoint.name)/\($0.upstreamID)" }.joined(separator: ", "))
+        }
         if let events = node.events { say("mesh log: \(events.url.path), or conflux log") }
         if !settings.peers.isEmpty {
             if let problem = node.meshProblem {

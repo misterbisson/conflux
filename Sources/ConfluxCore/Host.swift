@@ -99,6 +99,11 @@ public enum HostAvailability: Sendable, Equatable {
     /// Up, but taking no work: its owner paused or drained it, or resource
     /// policy did. Reported by hosts on other devices.
     case paused(String)
+    /// Up, but allowed no request until then: a paid endpoint that has used
+    /// its requests for the minute or the day, or said it's busy. The
+    /// scheduler treats it as a slot that frees then: it waits for it, sends
+    /// the request elsewhere, or answers busy with the time to wait.
+    case limited(until: Date, String)
     /// Gone.
     case offline
 }

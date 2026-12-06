@@ -130,6 +130,9 @@ final class AppModel: ObservableObject {
     /// before, so they arrive in order.
     private var resizing: Task<Void, Never>?
     private var resizingApple: Task<Void, Never>?
+    /// The last change of paid endpoints sent to the node, which the next
+    /// waits for.
+    private var changingEndpoints: Task<Void, Never>?
     private var watchingDirectory: Task<Void, Never>?
     /// How often the window reads the directory and refreshes this Mac's
     /// listing. The keychain sends no notice of changes.
@@ -330,7 +333,7 @@ final class AppModel: ObservableObject {
 
     var canStart: Bool {
         (settings.servesModelFile && (!(settings.host?.model.isEmpty ?? true) || starter != nil))
-            || settings.appleModel.enabled || !trusted.isEmpty
+            || settings.appleModel.enabled || !trusted.isEmpty || !settings.endpoints.isEmpty
     }
 
     /// Every device this Mac trusts: added by hand, listed in iCloud
@@ -590,6 +593,55 @@ final class AppModel: ObservableObject {
             problem = "Couldn't revoke \(app.name): \(error.localizedDescription)"
         }
         paired = pairedApps.apps
+    }
+
+    // MARK: Paid endpoints
+
+    /// The host serving one of an endpoint's models, while conflux runs.
+    func endpointHost(_ endpoint: Endpoint, _ model: EndpointModel) -> HostSnapshot? {
+        let id = EndpointHost.hostID(endpoint: endpoint.name, model: model.upstreamID)
+        return snapshot?.hosts.first { $0.id == id }
+    }
+
+    /// Saves an endpoint, and a key if one was typed, into the keychain, and
+    /// serves it at once while conflux runs. Returns what went wrong, if
+    /// anything did.
+    func save(_ endpoint: Endpoint, key: String?) -> String? {
+        if endpoint.usesKey, let key, !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            do throws(EndpointKeys.Problem) {
+                try EndpointKeys.save(key, for: endpoint.id)
+            } catch {
+                return "Couldn't keep the key: \(error)"
+            }
+        } else if !endpoint.usesKey {
+            EndpointKeys.delete(for: endpoint.id)
+        }
+        if let index = settings.endpoints.firstIndex(where: { $0.id == endpoint.id }) {
+            settings.endpoints[index] = endpoint
+        } else {
+            settings.endpoints.append(endpoint)
+        }
+        node.events?.record("gateway", "paid endpoint \(endpoint.name) saved")
+        serveEndpoints()
+        return nil
+    }
+
+    /// Forgets an endpoint and its key. Requests running on it go to
+    /// another host, if any takes them.
+    func remove(_ endpoint: Endpoint) {
+        settings.endpoints.removeAll { $0.id == endpoint.id }
+        EndpointKeys.delete(for: endpoint.id)
+        node.events?.record("gateway", "paid endpoint \(endpoint.name) removed")
+        serveEndpoints()
+    }
+
+    private func serveEndpoints() {
+        guard running else { return }
+        let endpoints = settings.endpoints, previous = changingEndpoints
+        changingEndpoints = Task { [node] in
+            await previous?.value
+            await node.setEndpoints(endpoints)
+        }
     }
 
     func rotateToken() {

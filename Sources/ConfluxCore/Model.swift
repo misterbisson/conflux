@@ -31,6 +31,13 @@ public struct ModelInfo: Sendable, Equatable, Codable {
     /// `response_format` schema, sorted, so a request whose schema uses one
     /// goes to another model (`RequestNeeds`).
     public var unenforced: [String]
+    /// Whether every request to it costs its owner money: a model on a paid
+    /// endpoint (`EndpointHost`). Until paid models can be backstops, one
+    /// answers only a request that names its exact ID.
+    public var paid: Bool
+    /// Whether a request to it leaves the owner's devices, and its
+    /// fingerprint is the provider's word, which conflux can't check.
+    public var remote: Bool
 
     public enum Capability: String, Sendable, Codable, CaseIterable {
         case text, vision
@@ -38,7 +45,8 @@ public struct ModelInfo: Sendable, Equatable, Codable {
 
     public init(id: String, capabilities: Set<Capability>, fingerprint: String, maxImageDimension: Int? = nil,
                 contentFilter: Bool = false, contextTokens: Int? = nil, tags: [String] = [],
-                onlyWhenAsked: Bool = false, refusesTools: Bool = false, unenforced: [String] = []) {
+                onlyWhenAsked: Bool = false, refusesTools: Bool = false, unenforced: [String] = [],
+                paid: Bool = false, remote: Bool = false) {
         self.id = id
         self.capabilities = capabilities
         self.fingerprint = fingerprint
@@ -49,11 +57,14 @@ public struct ModelInfo: Sendable, Equatable, Codable {
         self.onlyWhenAsked = onlyWhenAsked
         self.refusesTools = refusesTools
         self.unenforced = Set(unenforced).sorted()
+        self.paid = paid
+        self.remote = remote
     }
 
     enum CodingKeys: String, CodingKey {
         case id, capabilities, fingerprint, maxImageDimension, contentFilter, contextTokens, tags, onlyWhenAsked
         case refusesTools, unenforced
+        case paid, remote
     }
 
     public init(from decoder: any Decoder) throws {
@@ -74,6 +85,8 @@ public struct ModelInfo: Sendable, Equatable, Codable {
         // to accept tools and every schema, as it was.
         refusesTools = try container.decodeIfPresent(Bool.self, forKey: .refusesTools) ?? false
         unenforced = Set(try container.decodeIfPresent([String].self, forKey: .unenforced) ?? []).sorted()
+        paid = try container.decodeIfPresent(Bool.self, forKey: .paid) ?? false
+        remote = try container.decodeIfPresent(Bool.self, forKey: .remote) ?? false
     }
 
     /// Leaves out tags when there are none, and holding back when it's off,
@@ -91,6 +104,8 @@ public struct ModelInfo: Sendable, Equatable, Codable {
         if onlyWhenAsked { try container.encode(onlyWhenAsked, forKey: .onlyWhenAsked) }
         if refusesTools { try container.encode(refusesTools, forKey: .refusesTools) }
         if !unenforced.isEmpty { try container.encode(unenforced, forKey: .unenforced) }
+        if paid { try container.encode(paid, forKey: .paid) }
+        if remote { try container.encode(remote, forKey: .remote) }
     }
 
     /// The same model, labelled as its owner says.
@@ -283,7 +298,10 @@ public struct ModelChoice: Sendable, Equatable {
         }
 
         /// A model held back answers only a request naming one of its tags.
+        /// A paid model answers none: only its exact ID reaches it, until
+        /// paid models can be backstops (docs/plan.md, *Paid endpoints*).
         public func accepts(_ model: ModelInfo) -> Bool {
+            if model.paid { return false }
             if model.onlyWhenAsked, tags.isDisjoint(with: model.tags) { return false }
             if vision, !model.capabilities.contains(.vision) { return false }
             if unfiltered, model.contentFilter { return false }

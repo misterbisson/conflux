@@ -88,6 +88,10 @@ public final class Gateway: Sendable {
                 "content_filter": entry.model.contentFilter,
                 "tags": entry.model.tags,
                 "only_when_asked": entry.model.onlyWhenAsked,
+                // Costs its owner money, and sends the request off their
+                // devices: reached only by its exact ID, for now.
+                "paid": entry.model.paid,
+                "remote": entry.model.remote,
                 "fingerprint": entry.model.fingerprint,
                 "hosts": entry.hosts,
                 "serving": entry.serving,

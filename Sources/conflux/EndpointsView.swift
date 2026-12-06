@@ -1,0 +1,316 @@
+import ConfluxCore
+import ConfluxUI
+import SwiftUI
+
+/// The paid endpoints this Mac's gateway may send requests to, under the
+/// Gateway tab, each with its models and how they stand
+/// (docs/design.md, *Paid endpoints*).
+struct EndpointsSection: View {
+    @EnvironmentObject var model: AppModel
+    @State private var editing: Draft?
+
+    /// An endpoint being edited, and whether it's new.
+    struct Draft: Identifiable {
+        var endpoint: Endpoint
+        var isNew: Bool
+        var id: UUID { endpoint.id }
+    }
+
+    var body: some View {
+        Section {
+            ForEach(model.settings.endpoints) { endpoint in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(endpoint.name).font(.body.monospaced())
+                            Text("\(endpoint.preset.title), \(endpoint.requestsPerMinute) a minute, "
+                                 + "\(endpoint.requestsPerDay) a day, this Mac only")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Edit") { editing = Draft(endpoint: endpoint, isNew: false) }
+                    }
+                    ForEach(endpoint.models) { enabled in
+                        HStack(alignment: .firstTextBaseline) {
+                            Text("\(endpoint.name)/\(enabled.upstreamID)").font(.caption.monospaced())
+                                .textSelection(.enabled)
+                            Spacer()
+                            Text(state(of: model.endpointHost(endpoint, enabled)))
+                                .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                        }
+                    }
+                    if endpoint.models.isEmpty {
+                        Text("No models enabled.").font(.caption).foregroundStyle(.orange)
+                    }
+                }
+            }
+            Menu("Add Endpoint") {
+                ForEach(Endpoint.Preset.allCases) { preset in
+                    Button(preset.title) { editing = Draft(endpoint: Self.new(preset), isNew: true) }
+                }
+            }
+            .fixedSize()
+        } header: {
+            Text("Paid endpoints")
+        } footer: {
+            Text("""
+                Every request to a paid endpoint leaves this Mac and costs money. For now a paid model answers \
+                only requests that name it exactly, such as bedrock/model-id, never any or a tag. Keys stay \
+                in this Mac's keychain.
+                """)
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .sheet(item: $editing) { draft in
+            EndpointEditor(endpoint: draft.endpoint, isNew: draft.isNew, existing: model.settings.endpoints,
+                           hasKey: !draft.isNew && EndpointKeys.hasKey(for: draft.endpoint.id),
+                           save: { endpoint, key in model.save(endpoint, key: key) },
+                           remove: { model.remove(draft.endpoint) })
+        }
+    }
+
+    func state(of host: HostSnapshot?) -> String {
+        guard model.running else { return "Not running" }
+        guard let host else { return "Not served" }
+        return host.state.detail.map { "\(host.state.label): \($0)" } ?? host.state.label
+    }
+
+    static func new(_ preset: Endpoint.Preset) -> Endpoint {
+        // The owner sets the limits: zero until they do, which can't be saved.
+        switch preset {
+        case .bedrockMantle: .bedrock(region: "us-east-1", requestsPerMinute: 0, requestsPerDay: 0)
+        case .openRouter: .openRouter(requestsPerMinute: 0, requestsPerDay: 0)
+        case .custom: .custom(url: "http://127.0.0.1:4000/v1/chat/completions", usesKey: false,
+                              requestsPerMinute: 0, requestsPerDay: 0)
+        }
+    }
+}
+
+/// Adds or changes one endpoint: where it is, its key, its limits, and the
+/// models its owner enables.
+struct EndpointEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    @State var endpoint: Endpoint
+    let isNew: Bool
+    let existing: [Endpoint]
+    let hasKey: Bool
+    let save: (Endpoint, String?) -> String?
+    let remove: () -> Void
+
+    @State private var key = ""
+    @State private var region = ""
+    @State private var tier = Endpoint.ServiceTier.default
+    @State private var providers = ""
+    @State private var fieldsText = ""
+    @State private var problem: String?
+    @State private var removing = false
+
+    init(endpoint: Endpoint, isNew: Bool, existing: [Endpoint], hasKey: Bool,
+         save: @escaping (Endpoint, String?) -> String?, remove: @escaping () -> Void) {
+        _endpoint = State(initialValue: endpoint)
+        self.isNew = isNew
+        self.existing = existing
+        self.hasKey = hasKey
+        self.save = save
+        self.remove = remove
+        _region = State(initialValue: endpoint.bedrockRegion ?? "us-east-1")
+        if case .string(let value) = endpoint.fields["service_tier"], let tier = Endpoint.ServiceTier(rawValue: value) {
+            _tier = State(initialValue: tier)
+        }
+        if case .object(let provider) = endpoint.fields["provider"], case .array(let order) = provider["order"] {
+            _providers = State(initialValue: order.compactMap { if case .string(let s) = $0 { s } else { nil } }
+                .joined(separator: ", "))
+        }
+        _fieldsText = State(initialValue: JSONValue.json(endpoint.fields))
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Form {
+                Section(isNew ? "New \(endpoint.preset.title) endpoint" : endpoint.preset.title) {
+                    TextField("Name", text: $endpoint.name)
+                    Text("Its models' IDs start with this: \(endpoint.name)/<model ID>.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    location
+                    keyField
+                }
+                Section("Limits") {
+                    LabeledContent("Requests a minute") {
+                        TextField("Required", value: $endpoint.requestsPerMinute, format: .number)
+                            .frame(width: 90).multilineTextAlignment(.trailing)
+                    }
+                    LabeledContent("Requests a day") {
+                        TextField("Required", value: $endpoint.requestsPerDay, format: .number)
+                            .frame(width: 90).multilineTextAlignment(.trailing)
+                    }
+                    Toggle("Set slots myself", isOn: Binding(get: { endpoint.slots != nil },
+                                                           set: { endpoint.slots = $0 ? 2 : nil }))
+                    if let slots = endpoint.slots {
+                        Stepper("\(slots) at once, for each model", value: Binding(get: { slots },
+                                                                                  set: { endpoint.slots = $0 }),
+                                in: 1...64)
+                    }
+                    Text("""
+                        Both limits are required: every request costs money. When the minute's or the day's \
+                        requests are used, the gateway waits, sends the request elsewhere, or answers 429 with \
+                        Retry-After. The day starts at midnight.
+                        """)
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Section("Fields added to every request") {
+                    TextEditor(text: $fieldsText).font(.caption.monospaced()).frame(minHeight: 60)
+                    Text("A JSON object. A request's own fields are kept; model becomes the model's ID upstream.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Section("Models") {
+                    ForEach($endpoint.models) { $enabled in
+                        EndpointModelRows(model: $enabled) { endpoint.models.removeAll { $0.id == enabled.id } }
+                    }
+                    Button("Add Model") {
+                        var number = endpoint.models.count + 1
+                        while endpoint.models.contains(where: { $0.upstreamID == "model-\(number)" }) { number += 1 }
+                        endpoint.models.append(EndpointModel(upstreamID: "model-\(number)"))
+                    }
+                    Text("""
+                        Enable each model you want reached, with its ID upstream, and say what it reads. A new or \
+                        changed model is checked once, with a few paid requests, and isn't served if it fails.
+                        """)
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .formStyle(.grouped)
+            if let shown = problem ?? currentProblem {
+                Text(shown).font(.caption).foregroundStyle(.red).padding(.horizontal)
+            }
+            HStack {
+                if !isNew {
+                    Button("Remove", role: .destructive) { removing = true }
+                        .confirmationDialog("Remove \(endpoint.name) and its key?", isPresented: $removing) {
+                            Button("Remove", role: .destructive) { remove(); dismiss() }
+                        }
+                }
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Save") { commit() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(currentProblem != nil)
+            }
+            .padding()
+        }
+        .frame(minWidth: 520, minHeight: 600)
+        .onChange(of: region) { applyPreset() }
+        .onChange(of: tier) { applyPreset() }
+        .onChange(of: providers) { applyPreset() }
+    }
+
+    @ViewBuilder var location: some View {
+        switch endpoint.preset {
+        case .bedrockMantle:
+            TextField("Region", text: $region)
+            Picker("Service tier", selection: $tier) {
+                ForEach(Endpoint.ServiceTier.allCases) { Text($0.rawValue).tag($0) }
+            }
+            Text("Flex costs half the default tier, priority more. A model without the tier refuses the request.")
+                .font(.caption).foregroundStyle(.secondary)
+        case .openRouter:
+            TextField("Providers", text: $providers, prompt: Text("Any; or names, in order, to pin them"))
+            Text("Requests go only to providers that support every parameter they send.")
+                .font(.caption).foregroundStyle(.secondary)
+        case .custom:
+            TextField("URL", text: $endpoint.url)
+            Toggle("Send a key", isOn: $endpoint.usesKey)
+        }
+        LabeledContent("URL") { Text(endpoint.url).font(.caption.monospaced()).textSelection(.enabled) }
+    }
+
+    @ViewBuilder var keyField: some View {
+        if endpoint.usesKey {
+            SecureField("Key", text: $key, prompt: Text(hasKey ? "Kept in the keychain; type to replace it" : "Paste the key"))
+            if endpoint.preset == .bedrockMantle {
+                Text("A long-term Bedrock API key: short-term ones expire within hours.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    /// Writes the preset's fields from its controls, keeping any others.
+    func applyPreset() {
+        var fields = (try? JSONValue.fields(fromJSON: fieldsText)) ?? endpoint.fields
+        switch endpoint.preset {
+        case .bedrockMantle:
+            endpoint.url = Endpoint.bedrockURL(region: region.trimmingCharacters(in: .whitespaces))
+            fields["service_tier"] = .string(tier.rawValue)
+        case .openRouter:
+            let order = providers.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+            fields["provider"] = Endpoint.openRouterProvider(order: order)
+        case .custom:
+            return
+        }
+        endpoint.fields = fields
+        fieldsText = JSONValue.json(fields)
+    }
+
+    var currentProblem: String? {
+        if (try? JSONValue.fields(fromJSON: fieldsText)) == nil { return "The fields aren't a JSON object." }
+        let others = existing.filter { $0.id != endpoint.id }
+        if others.contains(where: { $0.name == endpoint.name }) { return "Another endpoint is named \(endpoint.name)." }
+        if endpoint.usesKey, !hasKey, key.trimmingCharacters(in: .whitespaces).isEmpty { return "Paste the key." }
+        if endpoint.models.isEmpty { return "Enable at least one model." }
+        if let problem = endpoint.problem {
+            return problem.hasPrefix("\(endpoint.name): ") ? String(problem.dropFirst(endpoint.name.count + 2)) : problem
+        }
+        return nil
+    }
+
+    func commit() {
+        guard let fields = try? JSONValue.fields(fromJSON: fieldsText) else { return }
+        endpoint.fields = fields
+        endpoint.name = endpoint.name.trimmingCharacters(in: .whitespaces)
+        endpoint.url = endpoint.url.trimmingCharacters(in: .whitespaces)
+        if let problem = save(endpoint, endpoint.usesKey ? key : nil) {
+            self.problem = problem
+        } else {
+            dismiss()
+        }
+    }
+}
+
+/// One enabled model's settings: its ID upstream, what it reads, and its
+/// tags.
+struct EndpointModelRows: View {
+    @Binding var model: EndpointModel
+    let remove: () -> Void
+    @State private var tagsText = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                TextField("Model ID upstream", text: $model.upstreamID).font(.body.monospaced())
+                Button { remove() } label: { Image(systemName: "minus.circle") }
+                    .buttonStyle(.borderless).help("Stop serving this model")
+            }
+            Toggle("Reads images", isOn: Binding(get: { model.capabilities.contains(.vision) },
+                                                set: { model.capabilities = $0 ? [.text, .vision] : [.text] }))
+            if model.capabilities.contains(.vision) {
+                LabeledContent("Largest image side") {
+                    TextField("1024", value: $model.maxImageDimension, format: .number)
+                        .frame(width: 90).multilineTextAlignment(.trailing)
+                }
+            }
+            LabeledContent("Context, in tokens") {
+                TextField("Unknown", value: $model.contextTokens, format: .number)
+                    .frame(width: 90).multilineTextAlignment(.trailing)
+            }
+            Toggle("Declines some content", isOn: $model.contentFilter)
+            TextField("Tags", text: $tagsText, prompt: Text("Comma separated, such as image-description"))
+                .onAppear { tagsText = model.tags.joined(separator: ", ") }
+                .onChange(of: tagsText) {
+                    model.tags = ModelLabels(tags: tagsText.split(separator: ",").map(String.init)).tags
+                }
+            Text("Tags say what it's trusted with. A paid model is reached only by its exact ID for now.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 4)
+    }
+}
