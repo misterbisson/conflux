@@ -407,9 +407,10 @@ take ([Send a deadline](#send-a-deadline)).
   `error.code` set to `unsupported_by_model` at once, instead of a refusal
   after a wait.
 - **Check a group before relying on it.** `/v1/models` lists each
-  `any+<tag>` in `groups`, beside the models in `data`, with its members and what all of them guarantee: the smallest
-  context, whether every one reads images, and whether any may cost money
-  or run off the owner's devices.
+  `any+<tag>` in `groups`, beside the models in `data`, with its members
+  and what all of them guarantee: the smallest context, whether every one
+  reads images, and whether any may cost money or run off the owner's
+  devices.
 
 ### Ask for a schema
 
