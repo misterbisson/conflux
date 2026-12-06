@@ -295,7 +295,8 @@ The two image tags apply only to a model that reads images, so asking for
 one implies `vision`. The owner may add tags of their own, lowercase letters,
 digits and hyphens, starting with a letter. They mean what the owner says,
 in that mesh only. The vocabulary's tags, the facts' names, and `any` and
-`text` are reserved.
+`text` are reserved, and `local` is planned to be
+([What `any` promises](#what-any-promises)).
 
 The split matters most where it's least obvious. Describing photographs one
 at a time, in a few literal words each, suits small models. Choosing a
@@ -351,22 +352,22 @@ as good as its weakest member. Today `any` reaches every model not held
 back: from the starter model to a 31B one, and from Apple's model's 4,096
 tokens to tens of thousands. A request finds out what a model can't do by
 being declined, which costs time, and a client can't tell beforehand which
-it will get. Paid remote endpoints, designed separately, would join the
-pool too.
+it will get. Paid remote endpoints, planned separately, can join the pool
+too, as backstops unless their owner sets otherwise.
 
 Gateways that serve many models to many clients have settled on a few
 rules, and conflux follows them:
 
 - **The owner sets what a name reaches, and a request can only narrow it.**
-  LiteLLM's model groups, Vercel's virtual models, OpenRouter's presets and
-  Azure's model router all work this way. In conflux the owner's tags are
-  the groups, and each model's **Answers** setting says when it answers.
+  LiteLLM's model groups and OpenRouter's presets work this way. In conflux
+  the owner's tags are the groups, and each model's **Answers** setting says
+  when it answers.
 - **A floating name says so.** Every name starting `any` floats. An exact ID
   never does, `apple-on-device` aside ([Runtimes](#runtimes)). The response
   always names what ran.
 - **Check before sending.** What a request's body needs is matched before it
-  goes to a host, as `require_parameters` does in OpenRouter and Azure,
-  rather than found out from a refusal. Refusals still go to another host,
+  goes to a host, as OpenRouter's `require_parameters` does, rather than
+  found out from a refusal. Refusals still go to another host,
   as a safety net.
 - **Honor the owner.** If the owner lets a model answer `any`, paid or not,
   it does. conflux gives the owner ways to shape that, and clients ways to
@@ -379,23 +380,31 @@ of the switch that holds it back:
 |---|---|
 | Any request it meets | Every request whose terms it meets. The default for a model file |
 | Only when asked | Its ID, and requests naming one of its tags, never `any` or a request for facts alone. What holding back does today |
-| As a backstop | Requests it meets, but only when no other host the request accepts can take it in time: another model declined it, none is serving, or waiting for a slot would miss the deadline. The default for a paid endpoint |
+| As a backstop | Requests it meets, but only when no other host the request accepts can take it in time: every other one declined it or would miss the deadline waiting for a slot, or none is serving. Its exact ID reaches it directly. The default for a paid endpoint |
 
 A backstop comes after every other host the request accepts, whichever
 choice in `Conflux-Models` that host meets, so a client that accepts a
-local model anywhere in its list gets that before a backstop. Between
-backstops, the client's order holds, then the quickest. Overflow is
-deliberate: a batch larger than the local slots can finish in time spills
-over to the backstop, which is what it's for. What limits a paid backstop is
-its budget, an amount for a period that the owner sets on the endpoint. Once
-it's spent, the endpoint answers nothing until the next period. conflux
-still ranks no models: which models are backstops is the owner's choice.
-`/health` counts what each backstop answered, and why.
+model that isn't a backstop anywhere in its list gets that before a
+backstop. Between backstops, the client's order holds, then the quickest.
+Overflow is deliberate: a batch larger than the other hosts can finish in
+time spills over to the backstop, which is what it's for. What limits a
+paid backstop is its rate, in requests per minute, and its daily cap on
+requests, both of which its owner must set. conflux still ranks no models:
+which models are backstops is the owner's choice.
 
-A host sends its setting in `/conflux/0/host`, and keeps sending
-`only_when_asked` for older gateways, true for a backstop too. A gateway
-that doesn't know backstops then treats one as held back, never as a model
-that answers everything.
+**An answer from a backstop says why** it was sent there, in
+`Conflux-Backstop`: `declined`, `deadline` or `unavailable`. `/health`
+counts what each backstop answered, and why.
+
+**The host enforces it, not just the gateway.** A host sends its setting in
+`/conflux/0/host`. A gateway that knows backstops marks each request it
+sends to one with `Conflux-Backstop` and the reason, and a host set as a
+backstop declines any request without that mark, `unsuitable`, unless the
+request names its exact ID. A gateway from before backstops would take one
+for a model that answers its tags first. Instead, its requests are
+declined, cost nothing, and go to another host. The host also keeps
+sending `only_when_asked` as true, so an older gateway leaves it out of
+`any`.
 
 **What the request needs.** The gateway reads what a request's body needs
 and adds it to what the client asked for. These needs only narrow, and they
@@ -417,24 +426,28 @@ rather than being tried and declined. A peer from before this lists nothing,
 and is taken to accept schemas and tools, as now.
 
 **Groups.** A tag is a group: the models the owner tagged with it, which
-`any+<tag>` reaches. `/v1/models` lists each group with what all its members
-guarantee: their IDs, the smallest context among them, whether every one
+`any+<tag>` reaches. `/v1/models` lists each group, in `groups` beside
+`data`, so a client that builds a list of models from `data` doesn't show
+groups as models. Each comes with what all its members guarantee: their IDs, the smallest context among them, whether every one
 reads images, and whether any filters content, answers as a backstop, costs
 money or runs off the owner's devices. A client sees before sending that
 `any+editorial` may reach a paid endpoint, or that `any` holds a model with
 4,096 tokens.
 
-**`local`.** A term for models served on the owner's devices, never a remote
-endpoint. Once an owner puts a remote endpoint in `any`, a client whose data
-must stay on those devices, such as personal photographs, or whose work
-mustn't cost money, asks for `any+local`. `local` is reserved from then on,
-and an owner's tag already named that is shown as one to rename.
+**`local`.** A fact, met by every model served on the owner's devices,
+backstops included, and never by a remote endpoint. A client whose data must
+stay on those devices, such as personal photographs, or whose work mustn't
+cost money, asks for `any+local`, whether or not the mesh has a remote
+endpoint yet, so the request keeps its meaning when one is added. `local` is
+reserved from the release that adds it. An owner's tag already named that
+stops matching as a tag, and the window shows it as one to rename.
 
 **Compatibility.** Every name a client sends today keeps its meaning. Bare
 `any` still reaches every model not set to answer only when asked, a missing
 `model` still means `any`, and the four aliases stay. What changes is that a
-model never gets a request it couldn't have answered, and backstops answer
-last. An owner's list of what each paired client may reach, as LiteLLM and
+model never gets a request it couldn't have answered, backstops answer last,
+and `/v1/models` gains `groups`, which a client that doesn't read it can
+ignore. An owner's list of what each paired client may reach, as LiteLLM and
 OpenRouter put on keys, is for later.
 
 ### Hosts pull, the gateway holds a short queue

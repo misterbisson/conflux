@@ -390,13 +390,16 @@ take ([Send a deadline](#send-a-deadline)).
   when you need that model and no other.
 - **The owner decides which models answer `any`**, paid remote endpoints
   included, and which answer only as a backstop: when no other model your
-  request accepts can take it in time. That can be because another model
-  declined it, none is serving, or the mesh is too busy for your deadline.
-  Accepting a local model anywhere in `Conflux-Models` puts it ahead of
-  every backstop.
+  request accepts can take it in time, because every other one declined it
+  or is too busy for your deadline, or none is serving. Accepting a model
+  that isn't a backstop anywhere in `Conflux-Models` puts it ahead of every
+  backstop. Naming a backstop's exact ID reaches it directly.
+- **An answer from a backstop says so**, in `Conflux-Backstop`: `declined`,
+  `deadline` or `unavailable`, for why it went there.
 - **Ask for `any+local`** when the work mustn't leave the owner's devices,
   such as personal photographs, or mustn't cost money. `local` narrows like
-  any other term.
+  any other term, and means the same whether or not the mesh has a remote
+  endpoint yet.
 - **The gateway reads what your request needs.** An image needs a model that
   reads images, `tools` one that takes them, a schema a host that enforces
   everything in it, and a request clearly too long for a model's context
@@ -404,7 +407,7 @@ take ([Send a deadline](#send-a-deadline)).
   `error.code` set to `unsupported_by_model` at once, instead of a refusal
   after a wait.
 - **Check a group before relying on it.** `/v1/models` lists each
-  `any+<tag>` with its members and what all of them guarantee: the smallest
+  `any+<tag>` in `groups`, beside the models in `data`, with its members and what all of them guarantee: the smallest
   context, whether every one reads images, and whether any may cost money
   or run off the owner's devices.
 
