@@ -31,7 +31,7 @@ import Testing
     @Test func theLargeModelIsHeldBackForTheWorkItDoes() throws {
         let large = try #require(ModelCatalog.defaults(for: metadata("gemma4", "31B")))
         #expect(large.labels == ModelLabels(tags: ["editorial", "image-critique", "reasoning", "writing"],
-                                                     onlyWhenAsked: true))
+                                                     answers: .asked))
         #expect(large.contextPerSlot == 32768)
         #expect(large.slots == 1)
     }
@@ -78,7 +78,7 @@ import Testing
         let config = ModelConfig(model: url.path)
         var settings = NodeSettings()
         #expect(settings.labels(for: config) == ModelLabels(tags: ["editorial", "image-critique", "reasoning", "writing"],
-                                                     onlyWhenAsked: true))
+                                                     answers: .asked))
         settings.labels[config.modelID] = ModelLabels(tags: ["reasoning"])
         #expect(settings.labels(for: config) == ModelLabels(tags: ["reasoning"]))
         #expect(settings.labels(for: ModelConfig(model: "/no/such/file.gguf")) == ModelLabels())
@@ -102,7 +102,7 @@ import Testing
                 "\(entry.name)")
             let tags = entry.labels.tags.isEmpty ? "none" : entry.labels.tags.map { "`\($0)`" }.joined(separator: ", ")
             #expect(cells[2] == tags, "\(entry.name)")
-            #expect(cells[3] == (entry.labels.onlyWhenAsked ? "only when asked for" : "any"), "\(entry.name)")
+            #expect(cells[3] == entry.labels.answers.summary, "\(entry.name)")
         }
     }
 }

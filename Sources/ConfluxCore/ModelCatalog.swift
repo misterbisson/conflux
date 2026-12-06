@@ -46,7 +46,7 @@ public struct ModelDefaults: Sendable, Equatable, Identifiable {
         if let slots { parts.append("\(slots) slot\(slots == 1 ? "" : "s")") }
         if let imageMinTokens { parts.append("at least \(imageMinTokens.formatted()) tokens per image") }
         parts.append(labels.tags.isEmpty ? "no tags" : "tagged \(labels.tags.joined(separator: ", "))")
-        if labels.onlyWhenAsked { parts.append("only when asked for") }
+        if labels.answers != .any { parts.append(labels.answers.summary) }
         return parts.joined(separator: ", ")
     }
 }
@@ -84,7 +84,7 @@ public enum ModelCatalog {
         ModelDefaults(
             name: "Gemma 4 31B", architecture: "gemma4", sizeLabel: "31B", basename: nil,
             contextPerSlot: 32768, slots: 1, imageMinTokens: nil,
-            labels: ModelLabels(tags: ["editorial", "image-critique", "reasoning", "writing"], onlyWhenAsked: true),
+            labels: ModelLabels(tags: ["editorial", "image-critique", "reasoning", "writing"], answers: .asked),
             basis: "Chose among hundreds of items, wrote, judged images and reasoned through problems where "
                 + "smaller models fell short, in testing with real work. About 20 s a request, and a second slot added nothing (docs/measurements.md, "
                 + "M4 Pro), so it's held back for the requests that ask for it."),

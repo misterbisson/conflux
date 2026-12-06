@@ -284,7 +284,14 @@ contribution is measured against the effort of keeping it there.
        and never without one, with `Conflux-Backstop` saying why and
        `/health` counting it. A backstop declines requests a gateway didn't
        mark for it, so an older gateway can't send it work first. An
-       iPad keeps its defaults until its app can set tags.
+       iPad keeps its defaults until its app can set tags. *Built*, with
+       `answers` in `/conflux/0/host` and `/v1/models`, beside
+       `only_when_asked`, true for a backstop too, so older gateways leave
+       it out of `any`. A request overflows when the wait the scheduler
+       expects for a slot, and the quickest host's expected time, don't fit
+       its deadline, and one that waits stops while a backstop could still
+       finish it. Paid models still answer only their exact ID. *Left*: the
+       mesh in **Done when**, tried on real devices.
      - **Groups in `/v1/models`**, in `groups` beside `data`, each tag with
        its members and what all of them guarantee, and the `local` fact.
      - **With paid remote endpoints**, planned separately: a backstop by

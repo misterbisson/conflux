@@ -248,8 +248,8 @@ conflux never decides that one model is "better" than another. Substitution
 happens only as far as the client allows, and the response always names what
 actually ran.
 
-What a request accepts is planned to narrow to what its body needs, and the
-owner to decide when each model answers a request that doesn't name it
+What a request accepts narrows to what its body needs, and the owner decides
+when each model answers a request that doesn't name it
 ([What `any` promises](#what-any-promises)).
 
 ### Capabilities and tags
@@ -311,15 +311,15 @@ requests that name it, or name one of its tags. It answers none of the
 `any` aliases, nor a request for facts alone, such as `any+vision` or
 `any+context-32k`. A slow model's slots then stay free for the requests
 that need it, much as `content_filter` keeps Apple's model out of the
-`-unfiltered` aliases. Holding back is planned to become one of three
-settings, beside answering any request and answering as a backstop
+`-unfiltered` aliases. Holding back is one of three **Answers** settings,
+beside answering any request and answering as a backstop
 ([What `any` promises](#what-any-promises)).
 
 **Where tags are set.** On the device that serves the model, beside its
 other settings: the model file's, and Apple's model's, kept by the model's
 ID, so a model chosen again gets its tags back. Tags change while
 conflux serves, since they change only what a host matches. A host sends its
-tags and whether it's held back with its model, in `/conflux/0/host`
+tags and its **Answers** setting with its model, in `/conflux/0/host`
 ([The host protocol](#the-host-protocol)), so every gateway in the mesh
 matches the same way. Each host is matched by its own tags: two devices that
 tag the same model differently are each taken at their word.
@@ -349,12 +349,14 @@ worth looking at again after one.
 ### What `any` promises
 
 > **Status: partly built.** What the request needs is read and matched
-> before sending. Answers, groups and `local` are planned
-> ([plan.md](plan.md#phase-4-more-runtimes-and-capabilities)).
+> before sending, and each model has one of the three **Answers**
+> settings, with backstops enforced by their hosts. Groups and `local` are
+> planned, and paid models answer only their exact ID until they can be
+> backstops ([plan.md](plan.md#phase-4-more-runtimes-and-capabilities)).
 
 `any`, and the terms joined to it, name a pool of models, and a pool is only
-as good as its weakest member. Today `any` reaches every model not held
-back: from the starter model to a 31B one, and from Apple's model's 4,096
+as good as its weakest member. `any` reaches every model not held back,
+backstops last: from the starter model to a 31B one, and from Apple's model's 4,096
 tokens to tens of thousands. A request found out what a model can't do by
 being declined, which cost time, until the gateway read what it needs, and a
 client still can't tell beforehand which model it will get. Paid remote endpoints, planned separately, can join the pool
@@ -378,13 +380,15 @@ rules, and conflux follows them:
   it does. conflux gives the owner ways to shape that, and clients ways to
   narrow it, and overrules neither.
 
-**Answers.** Each model has one of three settings, beside its tags, in place
-of the switch that holds it back:
+**Answers.** *Built.* Each model has one of three settings, beside its
+tags, in place of the switch that held it back. The app sets it with a
+picker beside the tags, and `conflux serve` with `--answers any|asked|backstop`,
+where `--only-when-asked` still means `asked`:
 
 | Answers | The model takes |
 |---|---|
 | Any request it meets | Every request whose terms it meets. The default for a model file |
-| Only when asked | Its ID, and requests naming one of its tags, never `any` or a request for facts alone. What holding back does today |
+| Only when asked | Its ID, and requests naming one of its tags, never `any` or a request for facts alone. What holding back did before |
 | As a backstop | Requests it meets, but only when no other host the request accepts can take it in time: every other one declined it or would miss the deadline waiting for a slot, or none is serving. Its exact ID reaches it directly. The default for a paid endpoint |
 
 A backstop comes after every other host the request accepts, whichever
@@ -396,20 +400,29 @@ time spills over to the backstop, which is what it's for. **A request with
 no deadline never overflows.** It waits for the other hosts, as it does
 now, and goes to a backstop only when every other one declined it or none
 is serving. Only a client that says how long it can wait lets a backstop
-take work the mesh would finish later. What limits a
+take work the mesh would finish later. The gateway judges that from what it
+already estimates: when no other host has a free slot, the wait expected
+for one, from each host's typical time and the requests ahead, and the
+quickest host's expected time for a request this size, must fit in what's
+left of the deadline. A request that waits anyway, because the wait looked
+short, stops waiting while a backstop could still finish it, with twice the
+backstop's expected time to spare, and goes to the backstop if no slot came.
+What limits a
 paid backstop is its rate, in requests per minute, and its daily cap on
 requests, both of which its owner must set. conflux still ranks no models:
 which models are backstops is the owner's choice.
 
-**An answer from a backstop says why** it was sent there, in
+**An answer from a backstop says why** it was sent there, *built*, in
 `Conflux-Backstop`: `declined`, `deadline` or `unavailable`. `/health`
 counts what each backstop answered, and why.
 
-**The host enforces it, not just the gateway.** A host sends its setting in
-`/conflux/0/host`. A gateway that knows backstops marks each request it
-sends to one with `Conflux-Backstop` and the reason, and a host set as a
-backstop declines any request without that mark, `unsuitable`, unless the
-request names its exact ID. A gateway from before backstops would take one
+**The host enforces it, not just the gateway.** *Built.* A host sends its setting in
+`/conflux/0/host`, as `answers`. A gateway that knows backstops marks each
+request it sends to one with `Conflux-Backstop` and the reason, or `named`
+when the request named the backstop's exact ID in `Conflux-Models`, which
+the host can't see. A host set as a backstop declines any request without
+that mark, `unsuitable`, unless the body's `model` is its exact ID. A
+gateway holds its own backstops to the same rule. A gateway from before backstops would take one
 for a model that answers its tags first. Instead, its requests are
 declined, cost nothing, and go to another host. The host also keeps
 sending `only_when_asked` as true, so an older gateway leaves it out of
@@ -750,9 +763,11 @@ device, `apple` for Apple's model.
   running requests and offered since it started (`busy_slot_seconds`,
   `slot_seconds`, [Monitoring](#monitoring)), the hardware it runs on
   (`hardware`, below), and `generation`, which counts its status changes.
-  The model carries its `contextTokens` per slot, its `tags` and
-  `onlyWhenAsked` as well ([Capabilities and tags](#capabilities-and-tags)),
-  the last two left out when empty or false, and, left out the same way,
+  The model carries its `contextTokens` per slot, its `tags` and `answers`,
+  `asked` or `backstop`, as well ([Capabilities and tags](#capabilities-and-tags),
+  [What `any` promises](#what-any-promises)), the last two left out when
+  empty or `any`, with `onlyWhenAsked` true for `asked` and `backstop`
+  alike, for gateways from before `answers`, and, left out the same way,
   `refusesTools` and the schema keywords its runtime can't enforce,
   `unenforced` ([What `any` promises](#what-any-promises)). A host from
   before those two is taken to accept tools and every schema. A gateway from before them
@@ -775,6 +790,9 @@ device, `apple` for Apple's model.
 - `POST /conflux/0/complete`: one chat completion, with the time left in
   `Conflux-Timeout` and the copy's ID in `Conflux-Request-ID`.
   `Conflux-Prefetch: 1` says the request may wait on the host for a slot.
+  `Conflux-Backstop` marks a request sent to a backstop, with why, and a
+  backstop declines one without it, `unsuitable`, unless the body names its
+  exact ID ([What `any` promises](#what-any-promises)).
   `Conflux-Outcome` says what became of it: `completed`, `rejected` (the
   runtime refused it, a 4xx the gateway passes on), `unsuitable` (refused
   here, though another host might take it: content the model declined, or a
@@ -1057,7 +1075,8 @@ pretend every engine accepts the same requests.
 > **Status: step 1 built** ([plan.md](plan.md#paid-endpoints)): an endpoint
 > host reached by its exact ID, with the presets, limits, keys and
 > self-check, this Mac only ([What's built](#whats-built)). The **Answers**
-> setting and backstops, spend, and sharing are planned.
+> setting and backstops are built for every other model; paid models
+> becoming backstops, spend, and sharing are planned.
 
 A gateway can also send requests to an OpenAI-compatible API that its owner
 pays for: Amazon Bedrock, OpenRouter, or any other service with the same
@@ -1284,7 +1303,7 @@ Step 1 of [the plan](plan.md#paid-endpoints):
   deadline. It maps answers as the table above says, and reports its model
   `paid` and `remote`, with no hardware.
 - **Exact IDs only.** `paid` models are left out of everything `any` and
-  tags reach, aliases included, until backstops come, and hedged copies
+  tags reach, aliases included, until paid models can be backstops, and hedged copies
   never go to one. What a request needs narrows a paid model as any other:
   one its owner says reads no images takes no request that sends one, even
   by its exact ID. It's taken to accept tools and every schema keyword, as

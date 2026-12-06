@@ -67,10 +67,18 @@ it, without clients naming it ([clients.md](clients.md#ask-for-what-the-work-nee
 - **Reads** shows what conflux reads from the model's files and settings:
   text or images, and its context per slot. Clients can ask for those as
   `vision` and `context-<N>k`.
-- **Answers**: *Requests for any model*, or *Only requests that ask for it*.
-  Held back, the model answers its ID and its tags, but never `any` or
-  `any-vision`, so a slow, capable model's slots stay free for the requests
-  that need it.
+- **Answers** picks one of three:
+  - *Any request it meets*, the default.
+  - *Only requests that ask for it*: the model answers its ID and its tags,
+    but never `any` or `any-vision`, so a slow, capable model's slots stay
+    free for the requests that need it.
+  - *As a backstop*: the model answers what it meets, `any` included, but
+    only when no other model the request accepts can take it: they declined
+    it, none is serving, or the request's deadline is too near to wait for
+    a slot on one. A request with no deadline waits for the other models
+    instead. Its ID reaches it directly. The answer says why it went there,
+    in `Conflux-Backstop`, and `/health` counts each backstop's answers by
+    reason ([design.md](design.md#what-any-promises)).
 - **Trusted with** is your judgement of the work the model does well: the
   documented tags, each with what it promises, and **Other tags** of your
   own. `image-description` and `image-critique` show only for a model that
@@ -86,12 +94,17 @@ with none, answering any request. [Apple's model](#apples-on-device-model)
 starts tagged `image-description`, which you can untick.
 
 With `conflux serve`, `--tags` sets the model file's tags, comma separated,
-`--only-when-asked` holds it back, and `--apple-tags` sets Apple's model's,
-`""` for none:
+`--answers any`, `asked` or `backstop` sets when it answers, where
+`--only-when-asked` is another way to write `--answers asked`, and
+`--apple-tags` sets Apple's model's, `""` for none:
 
 ```bash
-swift run -c release conflux serve --model ~/models/large.gguf --tags editorial,writing,reasoning --only-when-asked
+swift run -c release conflux serve --model ~/models/large.gguf --tags editorial,writing,reasoning --answers asked
 ```
+
+A peer running a conflux from before backstops sees a backstop as held
+back, so it never sends it `any`, and a request for one of its tags that
+such a peer sends is declined, so it goes to another model.
 
 ### Defaults for known models
 
@@ -106,15 +119,16 @@ holds them, with what each rests on.
   tokens per image to the suggestions, in place of the last model's. Change
   them after as you like; conflux suggests again only when a model is
   chosen again.
-- **Its tags and holding back** come from the suggestions the first time
+- **Its tags and Answers** come from the suggestions the first time
   conflux reads the model's file, and only while you haven't set that
   model's yourself. A model you chose before conflux knew it gets them the
   next time conflux opens. Once you change them, they're yours, kept by the
   model's ID.
 - **`conflux serve`** uses the suggestions for whatever you don't pass:
   `--ctx-per-slot`, `--slots`, `--image-min-tokens`, `--tags` and
-  `--only-when-asked`. It prints what it suggests and what it serves with.
-  `--only-when-asked` alone keeps the suggested tags.
+  `--answers`. It prints what it suggests and what it serves with.
+  `--answers` alone keeps the suggested tags, and `--tags` alone the
+  suggested Answers.
 - **An iPad** takes the suggested tags, but not yet the settings.
 
 **No slots** makes the Mac gateway only: it runs no requests itself, frees the

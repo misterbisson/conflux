@@ -8,9 +8,9 @@ import Testing
     func needs(_ name: String) -> ModelChoice.Needs? { ModelChoice.Needs(name) }
 
     func model(_ id: String = "m", vision: Bool = true, filter: Bool = false, context: Int? = 4096,
-               tags: [String] = [], held: Bool = false) -> ModelInfo {
+               tags: [String] = [], answers: Answers = .any) -> ModelInfo {
         ModelInfo(id: id, capabilities: vision ? [.text, .vision] : [.text], fingerprint: "f", contentFilter: filter,
-                  contextTokens: context).labelled(ModelLabels(tags: tags, onlyWhenAsked: held))
+                  contextTokens: context).labelled(ModelLabels(tags: tags, answers: answers))
     }
 
     // MARK: Reading requests
@@ -77,7 +77,7 @@ import Testing
     }
 
     @Test func aModelHeldBackAnswersOnlyItsNameAndTags() {
-        let held = model("large", tags: ["editorial", "reasoning"], held: true)
+        let held = model("large", tags: ["editorial", "reasoning"], answers: .asked)
         for name in ["any", "any-vision", "any-unfiltered", "any+vision", "any+context-4k"] {
             #expect(!ModelChoice(model: name, preference: nil).options[0].accepts(held), "\(name)")
         }
@@ -104,7 +104,7 @@ import Testing
         #expect(labels.tags == ["code", "writing"])
         #expect(labels.with("editorial", true).tags == ["code", "editorial", "writing"])
         #expect(labels.with("code", false).tags == ["writing"])
-        #expect(labels.held(true).onlyWhenAsked)
+        #expect(labels.answering(.asked).answers == .asked)
     }
 
     @Test func customTagsFollowTheRules() {
@@ -132,9 +132,9 @@ import Testing
         #expect(settings.labels(for: AppleModelHost.alias) == AppleModelHost.defaultLabels)
 
         var saved = settings
-        saved.labels["large"] = ModelLabels(tags: ["editorial"], onlyWhenAsked: true)
+        saved.labels["large"] = ModelLabels(tags: ["editorial"], answers: .asked)
         let again = try JSONDecoder().decode(NodeSettings.self, from: JSONEncoder().encode(saved))
-        #expect(again.labels(for: "large") == ModelLabels(tags: ["editorial"], onlyWhenAsked: true))
+        #expect(again.labels(for: "large") == ModelLabels(tags: ["editorial"], answers: .asked))
     }
 
     // MARK: The host protocol
@@ -148,7 +148,7 @@ import Testing
     }
 
     @Test func labelsCrossTheProtocol() throws {
-        let labelled = model("large", context: 32768, tags: ["editorial"], held: true)
+        let labelled = model("large", context: 32768, tags: ["editorial"], answers: .asked)
         let again = try JSONDecoder().decode(ModelInfo.self, from: JSONEncoder().encode(labelled))
         #expect(again == labelled)
     }
@@ -157,7 +157,7 @@ import Testing
         let old = Data(#"{"id":"m","capabilities":["text"],"fingerprint":"f","contentFilter":false}"#.utf8)
         let model = try JSONDecoder().decode(ModelInfo.self, from: old)
         #expect(model.tags.isEmpty)
-        #expect(!model.onlyWhenAsked)
+        #expect(model.answers == .any)
         #expect(model.contextTokens == nil)
     }
 
@@ -166,7 +166,7 @@ import Testing
     @Test func anyNeverReachesAModelHeldBack() async {
         let small = FakeHost(id: "small", model: "small")
         let large = FakeHost(id: "large", model: "large")
-        large.label(tags: ["editorial"], onlyWhenAsked: true)
+        large.label(tags: ["editorial"], answers: .asked)
         let scheduler = await Scheduler.with([large, small])
         for name in ["any", "any-vision"] {
             let outcome = await scheduler.submit(Data(), choice: ModelChoice(model: name, preference: nil),
@@ -185,7 +185,7 @@ import Testing
         let gate = Gate()
         let small = FakeHost(id: "small", model: "small", behavior: gate.reply())
         let large = FakeHost(id: "large", model: "large")
-        large.label(tags: ["editorial"], onlyWhenAsked: true)
+        large.label(tags: ["editorial"], answers: .asked)
         let scheduler = await Scheduler.with([large, small])
         let deadline = Date().addingTimeInterval(5)
         let first = Task { await scheduler.submit(Data(), choice: ModelChoice(model: "any", preference: nil),
@@ -237,7 +237,7 @@ import Testing
         let small = FakeHost(id: "small", model: "small")
         small.label(tags: ["image-description"], contextTokens: 4096)
         let large = FakeHost(id: "large", model: "large", capabilities: [.text])
-        large.label(tags: ["writing", "editorial", "house-style"], onlyWhenAsked: true, contextTokens: 32768)
+        large.label(tags: ["writing", "editorial", "house-style"], answers: .asked, contextTokens: 32768)
         let data = await models([small, large])
         #expect(data.map { $0["id"] as? String } == [
             "any", "any-unfiltered", "any-vision", "any-vision-unfiltered",
@@ -263,7 +263,7 @@ import Testing
 
     @Test func noAnyAliasWhenEveryModelIsHeldBack() async {
         let large = FakeHost(id: "large", model: "large")
-        large.label(tags: ["editorial"], onlyWhenAsked: true)
+        large.label(tags: ["editorial"], answers: .asked)
         let data = await models([large])
         #expect(data.map { $0["id"] as? String } == ["any+editorial", "large"])
     }
@@ -277,9 +277,9 @@ import Testing
         #expect(await host.model?.contextTokens == AppleModelHost.contextTokens)
         let told = Counter()
         host.observe { told.add() }
-        host.label(ModelLabels(tags: ["writing"], onlyWhenAsked: true))
+        host.label(ModelLabels(tags: ["writing"], answers: .asked))
         #expect(await host.model?.tags == ["writing"])
-        #expect(await host.model?.onlyWhenAsked == true)
+        #expect(await host.model?.answers == .asked)
         #expect(told.value == 1)
     }
 

@@ -10,6 +10,9 @@ public enum ContractHeader {
     /// On a response, the models that declined the request before the one
     /// the response names, in the order they did: `model-a, model-b`.
     public static let declined = "Conflux-Declined"
+    /// On a response from a backstop: why the request went to it,
+    /// `declined`, `deadline` or `unavailable`.
+    public static let backstop = "Conflux-Backstop"
 }
 
 /// The OpenAI-compatible API clients talk to, on loopback.
@@ -87,7 +90,10 @@ public final class Gateway: Sendable {
                 "capabilities": entry.model.capabilities.map(\.rawValue).sorted(),
                 "content_filter": entry.model.contentFilter,
                 "tags": entry.model.tags,
-                "only_when_asked": entry.model.onlyWhenAsked,
+                "answers": entry.model.answers.rawValue,
+                // For clients from before `answers`: true for a backstop too,
+                // which answers none of `any` until no other model can.
+                "only_when_asked": entry.model.answers.heldBack,
                 // Costs its owner money, and sends the request off their
                 // devices: reached only by its exact ID, for now.
                 "paid": entry.model.paid,
@@ -112,6 +118,9 @@ public final class Gateway: Sendable {
              "deadline": counts.deadline]
         }
         func seconds(_ value: Double) -> Double { (value * 1000).rounded() / 1000 }
+        func backstop(_ counts: BackstopCounts) -> [String: Any] {
+            ["declined": counts.declined, "deadline": counts.deadline, "unavailable": counts.unavailable]
+        }
         func declined(_ counts: DeclineCounts) -> [String: Any] {
             ["content": counts.content, "length": counts.length, "unsupported": counts.unsupported,
              "seconds": seconds(counts.seconds)]
@@ -130,6 +139,10 @@ public final class Gateway: Sendable {
                 "held": host.held, "prefetched": host.prefetched, "rejoined": host.rejoined,
             ]
             if let model = host.model { entry["model"] = model.id }
+            // What a backstop answered, and why each went to it.
+            if host.model?.answers == .backstop || host.backstop.total > 0 {
+                entry["backstop"] = backstop(host.backstop)
+            }
             if let detail = host.state.detail { entry["detail"] = detail }
             if let typical = host.typicalSeconds { entry["typical_seconds"] = seconds(typical) }
             if let pace = Gateway.pace(host.pace) { entry["pace"] = pace }
@@ -147,6 +160,7 @@ public final class Gateway: Sendable {
             "queued": snapshot.queued, "completed": snapshot.completed, "per_hour": snapshot.perHour,
             "failures": failures(snapshot.failures),
             "declined": declined(snapshot.declined), "rerouted": snapshot.rerouted,
+            "backstop": backstop(snapshot.backstop),
             "answered": ["rejected": snapshot.rejected, "busy": snapshot.busy,
                          "unavailable": snapshot.unavailable],
             "idle_with_work_seconds": seconds(snapshot.idleWithWorkSeconds),
@@ -242,6 +256,7 @@ public final class Gateway: Sendable {
         if !reply.declinedBy.isEmpty {
             headers.append((ContractHeader.declined, reply.declinedBy.joined(separator: ", ")))
         }
+        if let reason = reply.backstop?.forClients { headers.append((ContractHeader.backstop, reason.rawValue)) }
         return HTTPResponse(status: reply.status, headers: headers, body: Gateway.attribute(reply.body, to: model))
     }
 

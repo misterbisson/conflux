@@ -241,6 +241,9 @@ public final class RemoteHost: InferenceHost, @unchecked Sendable {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(String(format: "%.1f", timeout), forHTTPHeaderField: ContractHeader.timeout)
         if options.prefetch { request.setValue("1", forHTTPHeaderField: HostProtocol.prefetchHeader) }
+        if let backstop = options.backstop {
+            request.setValue(backstop.rawValue, forHTTPHeaderField: HostProtocol.backstopHeader)
+        }
         if let hostOnPeer { request.setValue(hostOnPeer, forHTTPHeaderField: HostProtocol.hostHeader) }
         request.setValue(options.id.uuidString, forHTTPHeaderField: HostProtocol.requestIDHeader)
         let data: Data, response: HTTPURLResponse

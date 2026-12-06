@@ -2,7 +2,8 @@ import ConfluxCore
 import SwiftUI
 
 /// A model's rows for which requests reach it: what it reads, from its
-/// files; whether it answers any request or only when asked for; and the
+/// files; when it answers: any request, only when asked for, or as a
+/// backstop; and the
 /// work its owner trusts it with (docs/design.md, Capabilities and tags).
 /// They change at once, while conflux runs.
 struct ModelLabelsRows: View {
@@ -26,13 +27,12 @@ struct ModelLabelsRows: View {
                 .font(.caption).foregroundStyle(.secondary)
         }
 
-        Picker("Answers", selection: Binding(get: { labels.onlyWhenAsked }, set: { labels = labels.held($0) })) {
-            Text("Requests for any model").tag(false)
-            Text("Only requests that ask for it").tag(true)
+        Picker("Answers", selection: Binding(get: { labels.answers }, set: { labels = labels.answering($0) })) {
+            Text("Any request it meets").tag(Answers.any)
+            Text("Only requests that ask for it").tag(Answers.asked)
+            Text("As a backstop").tag(Answers.backstop)
         }
-        Text(labels.onlyWhenAsked
-             ? "Left out of any and \(readsImages ? "any-vision" : "the other any aliases"), so its slots stay free for requests that name it or one of its tags."
-             : "Answers any and \(readsImages ? "any-vision" : "the other any aliases"), as well as its tags.")
+        Text(answersExplained)
             .font(.caption).foregroundStyle(.secondary)
 
         VStack(alignment: .leading, spacing: 6) {
@@ -82,6 +82,21 @@ struct ModelLabelsRows: View {
         }
     }
 
+    /// What the Answers setting means for this model.
+    var answersExplained: String {
+        let aliases = readsImages ? "any-vision" : "the other any aliases"
+        switch labels.answers {
+        case .any:
+            return "Answers any and \(aliases), as well as its tags."
+        case .asked:
+            return "Left out of any and \(aliases), so its slots stay free for requests that name it or one of its tags."
+        case .backstop:
+            return "Answers any, \(aliases) and its tags only when no other model the request accepts can take it: "
+                + "they declined it, none is serving, or the request's deadline is too near to wait for them. "
+                + "Its name reaches it directly."
+        }
+    }
+
     /// The owner's own tags, beside the vocabulary's.
     var custom: [String] { labels.tags.filter { !ModelTag.isDocumented($0) } }
 
@@ -93,7 +108,7 @@ struct ModelLabelsRows: View {
     /// What a client can send in `model` to reach it.
     var reachedWith: [String] {
         var names = names
-        if !labels.onlyWhenAsked { names += readsImages ? ["any", "any-vision"] : ["any"] }
+        if labels.answers != .asked { names += readsImages ? ["any", "any-vision"] : ["any"] }
         names += labels.tags.filter { readsImages || !ModelTag.needsVision($0) }.map { "any+\($0)" }
         return names
     }
