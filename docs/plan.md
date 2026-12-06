@@ -277,9 +277,10 @@ contribution is measured against the effort of keeping it there.
        or as a backstop. In the app in place of the switch that holds a
        model back, and `conflux serve --answers any|asked|backstop`, with
        `--only-when-asked` kept as `asked`. Backstops after every other host
-       a request accepts, overflow included, with `Conflux-Backstop` saying
-       why and `/health` counting it. A backstop declines requests a gateway
-       didn't mark for it, so an older gateway can't send it work first. An
+       a request accepts, overflow included for requests with a deadline
+       and never without one, with `Conflux-Backstop` saying why and
+       `/health` counting it. A backstop declines requests a gateway didn't
+       mark for it, so an older gateway can't send it work first. An
        iPad keeps its defaults until its app can set tags.
      - **Groups in `/v1/models`**, in `groups` beside `data`, each tag with
        its members and what all of them guarantee, and the `local` fact.
@@ -443,6 +444,85 @@ stand-in apps, as it says.
 *Left for later:* a certificate fingerprint in the pairing reply; which app
 sent each request, in the window's activity and in `/health`; and limits for
 each app, if one app can crowd out another.
+
+## Paid endpoints
+
+A gateway sends requests to a paid, OpenAI-compatible API its owner added,
+as the owner decides: by default only as a backstop, when the mesh's own
+models refuse a request or none can finish it inside the deadline, and
+always within the rate and daily cap the owner sets. The design is in
+[design.md](design.md#paid-endpoints), the contract in
+[clients.md](clients.md#paid-models).
+
+In order. Each step needs the one before it, and step 2 needs the
+**Answers** settings and backstops from
+[Phase 4](#phase-4-more-runtimes-and-capabilities).
+
+The first use is a cheap vision model upstream for the images Apple's model
+declines. Steps 1 and 2 cover it, through any preset, a custom endpoint on
+loopback in front of a proxy included.
+
+1. **An endpoint host, reached by its ID.** An `InferenceHost` that forwards
+   requests to an endpoint's URL, as `LlamaServerHost` forwards them to
+   `llama-server`, without a process to run. The Bedrock (Mantle),
+   OpenRouter (with `require_parameters`) and custom presets; fields added
+   to every request; the models the owner enables, with their settings and
+   tags; the key in the keychain as `ThisDeviceOnly`, readable after first
+   unlock; IDs as `<endpoint>/<model>`, a `remote:` fingerprint, `paid` in
+   `/v1/models`, and no hardware. Upstream answers mapped as the design's table says,
+   including the check that JSON parses. The self-check when a model is
+   added or changed, remembered. The rate in requests per minute and the
+   daily cap, set by the owner when an endpoint is added, and slots set from
+   them: a host out of requests is busy until its next is allowed, or paused
+   for the day. Limits come with the first step because the first request
+   already costs money. Until step 2, a paid model answers only its exact
+   ID. Set up under the window's **Gateway** tab, and in `conflux serve`,
+   with keys in files only the user can read. This Mac only.
+
+   *Done when:* a request naming a Bedrock model through Mantle, and one
+   naming an OpenRouter model, and one naming a model behind a custom
+   endpoint on loopback with no key, are answered with the right `model` and
+   fingerprint; `any` and tags never reach any of them; a refused key fails
+   the host with that reason; no key appears in any log; and tests show a
+   burst held to the rate, the cap pausing the host until the next day, and
+   the scheduler answering `429` with the right `Retry-After`, rather than
+   waiting past a deadline for the next allowed request.
+
+2. **Paid models as backstops.** The **Answers** setting for each paid
+   model, a backstop by default, with `local` never met by one. No request
+   ahead and no hedged copies to paid hosts, which also stay out of the
+   mesh's utilization and idle-with-work.
+
+   *Done when:* a request for `any+image-description` with an image Apple's
+   model declines is answered by a paid model tagged `image-description` set
+   as a backstop, with `Conflux-Backstop: declined`; the same request with
+   `local` gets the refusal instead; a paid model set to answer any request
+   takes one as the mesh's models do; and a paid backstop declines a request
+   for its tag from a gateway that doesn't know backstops.
+
+3. **Spend.** Rate, cap, requests used, tokens and billed tiers per paid
+   host in `/health` and the window.
+
+   *Done when:* a run's requests and tokens in `/health` match the provider's
+   own count for it.
+
+4. **Sharing with my devices.** The endpoint as one more host in
+   `/conflux/0/host`, with `paid` on its model, forwarded from the Mac that
+   holds the key, its limits counted there for every gateway.
+
+   *Done when:* a peer's gateway sends a request to an endpoint another Mac
+   shares, as its backstop, the key stays on that Mac, and both gateways
+   together stay inside its rate and cap.
+
+**Done when:** a batch run against a mesh with a paid backstop gets every
+request answered that the mesh declines or can't finish in time, sends the
+paid service nothing the mesh could answer in time, nothing asking for
+`local`, and stays inside the endpoint's limits.
+
+*Left for later:* Bedrock's classic catalog, through the Converse API, which
+needs SigV4 signing, an AWS access key in the keychain, and translating
+requests and answers; spend in dollars, from prices the owner enters or the
+provider reports; and endpoints on an iPad.
 
 ## Phase 5: Hardening
 
