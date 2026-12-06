@@ -47,7 +47,7 @@ public final class LlamaHost: ManagedHost, ResizableHost, @unchecked Sendable {
         // early hear "starting" rather than "no such model".
         identity = ModelInfo(id: config.modelID, capabilities: config.capabilities, fingerprint: "identifying",
                              maxImageDimension: config.projector == nil ? nil : config.maxImageDimension,
-                             contextTokens: config.contextPerSlot)
+                             contextTokens: config.contextPerSlot, unenforced: ResponseFormat.unenforced)
     }
 
     public static var defaultLogURL: URL {
@@ -133,7 +133,7 @@ public final class LlamaHost: ManagedHost, ResizableHost, @unchecked Sendable {
             identity = ModelInfo(id: config.modelID, capabilities: config.capabilities,
                                  fingerprint: "llama.cpp-b\(LlamaRuntime.build)-sha256:\(digest.prefix(12))",
                                  maxImageDimension: config.projector == nil ? nil : config.maxImageDimension,
-                                 contextTokens: config.contextPerSlot)
+                                 contextTokens: config.contextPerSlot, unenforced: ResponseFormat.unenforced)
             guard self.generation == generation else { return nil }
             if wanted == 0 {
                 resting = true

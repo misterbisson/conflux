@@ -384,8 +384,9 @@ take ([Send a deadline](#send-a-deadline)).
 
 ### What `any` will promise
 
-> **Status: planned** ([design.md](design.md#what-any-promises)). None of
-> this is built yet, and every name that works today keeps working.
+> **Status: partly built** ([design.md](design.md#what-any-promises)).
+> Reading what a request needs is built. The rest is planned, and every name
+> that works today keeps working.
 
 - **Names starting `any` float.** What answers them changes as the mesh's
   models do. Record `model` from every response, and name an exact ID only
@@ -393,21 +394,23 @@ take ([Send a deadline](#send-a-deadline)).
 - **The owner decides which models answer `any`**, paid remote endpoints
   included, and which answer only as a backstop: when no other model your
   request accepts can take it in time, because every other one declined it
-  or is too busy for your deadline, or none is serving. Accepting a model
-  that isn't a backstop anywhere in `Conflux-Models` puts it ahead of every
-  backstop. Naming a backstop's exact ID reaches it directly.
+  or is too busy for your deadline, or none is serving. Without a deadline,
+  being busy never sends your request to a backstop: it waits, as now.
+  Accepting a model that isn't a backstop anywhere in `Conflux-Models` puts
+  it ahead of every backstop. Naming a backstop's exact ID reaches it directly.
 - **An answer from a backstop says so**, in `Conflux-Backstop`: `declined`,
   `deadline` or `unavailable`, for why it went there.
 - **Ask for `any+local`** when the work mustn't leave the owner's devices,
   such as personal photographs, or mustn't cost money. `local` narrows like
   any other term, and means the same whether or not the mesh has a remote
   endpoint yet.
-- **The gateway reads what your request needs.** An image needs a model that
-  reads images, `tools` one that takes them, a schema a host that enforces
-  everything in it, and a request clearly too long for a model's context
-  leaves that model out. When nothing served meets them, you get `400` with
-  `error.code` set to `unsupported_by_model` at once, instead of a refusal
-  after a wait.
+- **The gateway reads what your request needs.** *Built.* An image needs a
+  model that reads images, `tools` one that takes them, a schema a host that
+  enforces every keyword in it, and a prompt clearly too long for a model's
+  context leaves that model out. This narrows an exact ID too. When nothing
+  served meets them, you get `400` with `error.code` set to
+  `unsupported_by_model` at once, naming what nothing served, instead of a
+  refusal after a wait.
 - **Check a group before relying on it.** `/v1/models` lists each
   `any+<tag>` in `groups`, beside the models in `data`, with its members
   and what all of them guarantee: the smallest context, whether every one
@@ -484,19 +487,21 @@ stop. `{"type": "json_object"}` asks for any JSON object.
   `date`, `time`, `date-time` and `uuid` formats. A number's bounds and other
   formats are left to the model, as llama.cpp leaves them.
 - **`pattern` needs `llama-server`.** Hosts in the app don't enforce it yet,
-  and neither does Apple's model. Either declines with `400` and
-  `error.code` set to `unsupported_by_model`, and the gateway tries another
-  host serving a model the request accepts, such as one running
-  `conflux serve --runtime llama-server`.
+  and neither does Apple's model, so the gateway sends a schema with
+  `pattern` only to a host that does, such as one running
+  `conflux serve --runtime llama-server`. With none serving a model the
+  request accepts, it answers `400` with `error.code` set to
+  `unsupported_by_model` at once.
 - **Apple's model enforces less.** It takes objects with their properties
   listed, `required`, `items`, `minItems`, `maxItems`, `enum`, a string,
   integer or null `const`, `anyOf`, `oneOf`, a list of types, `$ref` within
   the schema, and an integer's `minimum` and `maximum`, and it shows each
-  property's `description` to the model. It declines, in the same way, a
-  string's `pattern`, `minLength`, `maxLength` or `format`, `allOf`,
-  `prefixItems`, a schema that refers to itself, and an object, or any
-  value, whose shape the schema leaves open, `{"type": "json_object"}`
-  included. A schema with only what it takes can be answered by Apple's
+  property's `description` to the model. The gateway sends it no schema
+  that uses a string's `pattern`, `minLength`, `maxLength` or one of the
+  formats above, `allOf` or `prefixItems`, and it declines a schema that refers to itself,
+  and an object, or any value, whose shape the schema leaves open,
+  `{"type": "json_object"}` included, with `400` and `error.code` set to
+  `unsupported_by_model`, so the gateway tries another host. A schema with only what it takes can be answered by Apple's
   model as well as by llama.cpp's hosts.
 
 ### Send images at the size the model needs
@@ -513,7 +518,7 @@ so a smaller image saves time only with a model that handles it
 | Status | Meaning | Client action |
 |---|---|---|
 | `200` | Result | Record it, with `model` and `system_fingerprint` |
-| `400` | Malformed request, or the model refused it | Fix the request, or accept other models. Retrying the same won't help. `model` names the model that refused. |
+| `400` | Malformed request, or the model refused it. With `error.code` set to `unsupported_by_model` and no `model`, no served model the request accepts can take what it sends, such as an image or `tools` | Fix the request, or accept other models. Retrying the same won't help. `model` names the model that refused. |
 | `401` | Missing or wrong token | Fix configuration |
 | `404` | No host has served a model this request accepts since the gateway started | Check the model ID, or widen the accepted models |
 | `429` | Mesh busy: no slot in time | Retry after `Retry-After` |

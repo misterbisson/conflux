@@ -142,3 +142,147 @@ public struct HostPace: Sendable, Equatable {
         return overhead + prompt * secondsPerPromptToken + writing * secondsPerWrittenToken
     }
 }
+
+/// What a request's body needs of a model, read before it's sent, so it
+/// goes only to models that can answer it, rather than finding out from a
+/// decline (docs/design.md, What `any` promises). These needs only narrow
+/// what the client asked for, an exact ID as much as `any`.
+public struct RequestNeeds: Sendable, Equatable, Hashable {
+    public var size: RequestSize
+    /// Whether it sends `tools`.
+    public var tools: Bool
+    /// The JSON Schema keywords its `response_format` schema uses, sorted.
+    /// An `items` that lists a schema for each place counts as
+    /// `prefixItems`, the tuple it is.
+    public var schemaKeywords: [String]
+
+    public init(size: RequestSize = RequestSize(), tools: Bool = false, schemaKeywords: [String] = []) {
+        self.size = size
+        self.tools = tools
+        self.schemaKeywords = Set(schemaKeywords).sorted()
+    }
+
+    /// From an OpenAI chat completion body. A body that isn't one needs
+    /// nothing, and the runtime refuses it.
+    public init(_ body: Data) {
+        self.init(size: RequestSize(body))
+        guard let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else { return }
+        tools = !((object["tools"] as? [Any]) ?? []).isEmpty
+        guard let format = object["response_format"] as? [String: Any] else { return }
+        let schema: Any? = switch format["type"] as? String {
+        case "json_object": format["schema"]
+        case "json_schema": (format["json_schema"] as? [String: Any])?["schema"]
+        default: nil
+        }
+        var keywords: Set<String> = []
+        Self.collect(schema, into: &keywords, depth: 0)
+        schemaKeywords = keywords.sorted()
+    }
+
+    public var images: Bool { size.images > 0 }
+
+    /// How many times a model's context a prompt must come to before it's
+    /// clearly too long. It's counted roughly, so a request that's close
+    /// still goes, and is declined and sent elsewhere as before.
+    static let contextMargin = 1.25
+
+    /// The prompt's tokens, roughly: its text. Images and `max_tokens` aren't
+    /// counted, since what an image costs differs by model, and runtimes stop
+    /// writing at the end of the context rather than decline.
+    public var promptTokens: Int { Int(Double(size.characters) / HostPace.charactersPerToken) }
+
+    /// What the model can't take of this request, or nothing if it can take
+    /// it all. A model from a peer that says nothing of tools or schemas is
+    /// taken to accept them.
+    public func unmet(by model: ModelInfo) -> [Need] {
+        var unmet: [Need] = []
+        if images, !model.capabilities.contains(.vision) { unmet.append(.vision) }
+        if tools, model.refusesTools { unmet.append(.tools) }
+        let unenforced = schemaKeywords.filter(model.unenforced.contains)
+        if !unenforced.isEmpty { unmet.append(.schema(unenforced)) }
+        if let context = model.contextTokens, Double(promptTokens) > Double(context) * Self.contextMargin {
+            unmet.append(.context(promptTokens))
+        }
+        return unmet
+    }
+
+    public func accepts(_ model: ModelInfo) -> Bool { unmet(by: model).isEmpty }
+
+    /// One thing a request needs that a model may not have.
+    public enum Need: Sendable, Equatable, Hashable {
+        case vision
+        case tools
+        /// Schema keywords the model's runtime can't enforce.
+        case schema([String])
+        /// A prompt of about this many tokens.
+        case context(Int)
+
+        /// As a client would read them, after "no model served … ", a
+        /// schema's keywords one by one.
+        var phrases: [String] {
+            switch self {
+            case .vision: ["reads images"]
+            case .tools: ["takes tools"]
+            case .schema(let keywords): keywords.map { "enforces \($0) in a response_format schema" }
+            case .context(let tokens): ["has the context for a prompt of about \(tokens) tokens"]
+            }
+        }
+    }
+
+    /// Why none of these models, which the request accepts, can take it:
+    /// what none of them has, or, when each need is met by one model or
+    /// another but no one model meets them all, every need.
+    public func unmetMessage(by models: [ModelInfo]) -> String {
+        let perModel = models.map { unmet(by: $0).flatMap(\.phrases) }
+        // In the order `unmet` gives them, whichever model lacks which.
+        func place(_ phrase: String) -> Int {
+            ["reads", "takes", "enforces", "has"].firstIndex { phrase.hasPrefix($0) } ?? 4
+        }
+        let all = Set(perModel.joined()).sorted { (place($0), $0) < (place($1), $1) }
+        let never = all.filter { phrase in perModel.allSatisfy { $0.contains(phrase) } }
+        if !never.isEmpty { return "no model served for this request " + Self.list(never, "or") }
+        return "no one model served for this request " + Self.list(all, "and")
+    }
+
+    private static func list(_ phrases: [String], _ conjunction: String) -> String {
+        guard let last = phrases.last, phrases.count > 1 else { return phrases.first ?? "" }
+        return phrases.dropLast().joined(separator: ", ") + " \(conjunction) " + last
+    }
+
+    /// The formats some host enforces. Any other is left to the model by
+    /// every runtime, so it narrows nothing.
+    static let enforcedFormats: Set<String> = ["date", "time", "date-time", "uuid", "uuid1", "uuid2", "uuid3",
+                                               "uuid4", "uuid5"]
+
+    /// Gathers the keywords of a schema and the schemas inside it, by where
+    /// JSON Schema puts subschemas, so property names aren't taken for
+    /// keywords.
+    private static func collect(_ schema: Any?, into keywords: inout Set<String>, depth: Int) {
+        guard depth <= JSONSchemaGrammar.recursionLimit, let schema = schema as? [String: Any] else { return }
+        for (key, value) in schema {
+            switch key {
+            case "properties", "patternProperties", "$defs", "definitions", "dependentSchemas":
+                keywords.insert(key)
+                for member in (value as? [String: Any] ?? [:]).values {
+                    collect(member, into: &keywords, depth: depth + 1)
+                }
+            case "items" where value is [Any]:
+                keywords.insert("prefixItems")
+                for item in value as? [Any] ?? [] { collect(item, into: &keywords, depth: depth + 1) }
+            case "anyOf", "oneOf", "allOf", "prefixItems":
+                keywords.insert(key)
+                for item in value as? [Any] ?? [] { collect(item, into: &keywords, depth: depth + 1) }
+            case "items", "additionalProperties", "not", "contains", "if", "then", "else", "propertyNames",
+                 "unevaluatedItems", "unevaluatedProperties", "additionalItems":
+                keywords.insert(key)
+                collect(value, into: &keywords, depth: depth + 1)
+            case "format" where !enforcedFormats.contains(value as? String ?? ""):
+                break
+            case "minLength" where (value as? NSNumber)?.intValue == 0:
+                break // Asks nothing.
+            default:
+                keywords.insert(key)
+            }
+        }
+    }
+}

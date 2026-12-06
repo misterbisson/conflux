@@ -539,6 +539,36 @@ func errorCode(_ reply: HostReply) -> String? { (json(reply.body)["error"] as? [
         #expect(upstream.requests.count == 1)
     }
 
+    @Test func theRequestsNeedsNarrowAPaidModelAsAnyOther() async throws {
+        let upstream = try await Upstream.start()
+        defer { upstream.stop() }
+        let textOnly = testHost(testEndpoint(upstream.url, models: [EndpointModel(upstreamID: "up-model")]))
+        let scheduler = Scheduler()
+        await scheduler.add(textOnly)
+        await textOnly.start()
+        await scheduler.refresh()
+        let info = try #require(await textOnly.model)
+        // Taken, as a peer listing nothing is, to accept tools and schemas.
+        #expect(!info.refusesTools && info.unenforced.isEmpty)
+        // Its owner says it reads no images: a request sending one isn't sent.
+        let image = chatBody(extra: ["messages": [["role": "user", "content": [
+            ["type": "text", "text": "what's this?"],
+            ["type": "image_url", "image_url": ["url": "data:image/png;base64,iVBORw0KGgo="]],
+        ]]]])
+        let outcome = await scheduler.submit(image, choice: ModelChoice(model: "paid/up-model", preference: nil),
+                                             deadline: Date().addingTimeInterval(3), key: nil)
+        guard case .unsupported = outcome else { Issue.record("not unsupported: \(outcome)"); return }
+        #expect(upstream.requests.isEmpty)
+        // Tools go to it.
+        let tools = chatBody(extra: ["tools": [["type": "function", "function": ["name": "f", "parameters": [
+            "type": "object"]]]]])
+        guard case .completed = await scheduler.submit(tools, choice: ModelChoice(model: "paid/up-model",
+                                                                                 preference: nil),
+                                                       deadline: nil, key: nil)
+        else { Issue.record("tools not sent"); return }
+        #expect(upstream.requests.count == 1)
+    }
+
     @Test func modelsListsAPaidModelAsPaid() async throws {
         let paid = testHost(testEndpoint("http://127.0.0.1:1/v1/chat/completions"))
         let scheduler = Scheduler()
