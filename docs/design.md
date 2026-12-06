@@ -29,7 +29,10 @@ inside the client's deadline.
   what has been done, what to retry. conflux executes requests and returns
   results. A request lost with a host is retried, and nothing more is promised.
 - **Not a cloud service.** There is no central server and no coordinator. A
-  mesh is the devices that are running conflux at the moment.
+  mesh is the devices that are running conflux at the moment. A gateway can
+  send a request to a paid API its owner set up, as its owner decides, and
+  never one that asks to stay on the owner's devices
+  ([Paid endpoints](#paid-endpoints)).
 - **Not tied to any one client.** Any application that can speak the client
   contract can use a mesh.
 
@@ -1030,6 +1033,228 @@ Later candidates, each behind the same host interface:
 The runtime interface reports what each engine actually supports. It doesn't
 pretend every engine accepts the same requests.
 
+## Paid endpoints
+
+> **Status: planned** ([plan.md](plan.md#paid-endpoints)). Nothing here is
+> built yet.
+
+A gateway can also send requests to an OpenAI-compatible API that its owner
+pays for: Amazon Bedrock, OpenRouter, or any other service with the same
+API. An owner adds one for two reasons:
+
+- **A local model refuses.** Apple's model declines some content, and a
+  small model can't take a long request. A larger model in a paid service
+  may answer what none of the mesh's models will.
+- **The mesh is too slow or too full.** When no host in the mesh can finish
+  a request inside its deadline, a paid service with capacity to spare can,
+  instead of the client getting `429`.
+
+conflux gives the owner the means to decide how much of their work goes
+there, and honors what they decide: how each paid model answers, how many
+requests each endpoint takes a minute and a day, and whether peers use it.
+A client narrows what a request accepts, as for any model, and `any+local`
+keeps a request off every paid model. conflux treats every endpoint as paid.
+It can't tell whether one costs money, and the rules below cost nothing when
+it doesn't.
+
+A paid endpoint breaks two promises the rest of this document makes, and
+says so wherever it's seen: the request leaves the person's devices, and
+conflux can't prove which model answered.
+
+### How a paid model answers
+
+**A paid model is a model like any other**, with tags and one of the three
+**Answers** settings ([What `any` promises](#what-any-promises)), and its
+owner chooses which:
+
+- **As a backstop**, the default. A request that names the model's exact ID
+  reaches it directly. Otherwise it takes the requests whose terms it meets
+  only when no other host they accept can take them in time: every other one
+  declined, or would miss the deadline waiting for a slot, or none is
+  serving. The mesh's own models come first, and a batch larger than they
+  can finish in time spills over, within the endpoint's limits.
+- **Only when asked**, for a model the owner wants reached only by its ID or
+  its tags.
+- **Any request it meets**, for an owner who would rather use it like the
+  mesh's own models, within its limits.
+
+**The host enforces it, not just the gateway**, as for every backstop
+([What `any` promises](#what-any-promises)): a request a gateway didn't
+mark with `Conflux-Backstop` is declined unless it names the model's exact
+ID. A gateway from before paid endpoints, which doesn't know the model costs
+money, can't send it work first. Its requests are declined, cost nothing,
+and go to another host.
+
+### What an endpoint is
+
+The owner adds an endpoint on the Mac, under the **Gateway** tab, and with a
+preset fills in the rest:
+
+| Preset | URL | Key | Added to every request |
+|---|---|---|---|
+| **Amazon Bedrock** | `https://bedrock-mantle.<region>.api.aws/openai/v1/chat/completions`, from the region | A Bedrock API key | `service_tier`: `flex`, `default` or `priority` |
+| **OpenRouter** | `https://openrouter.ai/api/v1/chat/completions` | An OpenRouter key | `provider`, to pin which providers answer, with `require_parameters: true`, so a request goes only to providers that support every parameter it sends, `response_format` among them |
+| **Custom** | Any URL | Any bearer key, or none | Whatever the owner sets |
+
+A custom endpoint with no key, on loopback, is how conflux uses a proxy the
+owner already runs, for a provider or an API conflux doesn't speak itself.
+It's still treated as paid: conflux can't tell what the proxy spends.
+
+- **The URL is the whole path**, not a base that conflux adds `/v1` to.
+  Bedrock's OpenAI-compatible endpoint, Mantle, serves its catalog under
+  `/openai/v1`, and `/v1` answers that the model isn't supported on that
+  route.
+- **Fields added to every request** are how presets differ, so a preset
+  needs no code of its own: `service_tier` for Bedrock, `provider` for
+  OpenRouter, anything for a custom endpoint. A request's own fields are
+  kept, except `model`, which becomes the model's ID upstream.
+- **The owner enables each model** the endpoint offers, never a model a
+  request names. Providers moderate different content, and a request
+  shouldn't reach a model just because the provider offers it. Each enabled
+  model has its ID upstream, its capabilities, the largest image dimension
+  worth sending, its context, whether it filters content, and tags, like
+  any model's.
+- **Bedrock through Mantle only, for now.** Mantle takes a bearer key and the
+  OpenAI shape, so nothing is signed or translated. The classic catalog,
+  which holds models Mantle doesn't, such as Qwen3-VL-235B, needs Bedrock's
+  Converse API: SigV4 signing, an AWS access key, and a request translated
+  each way. That's left for later, and isn't needed to reach it: a custom
+  endpoint can be a proxy on loopback that speaks the OpenAI API to conflux
+  and whatever the provider needs upstream.
+- **Bedrock's service tier** sets the price: Flex costs half of the default
+  tier, and Priority more. A model that doesn't offer the tier asked for
+  refuses the request rather than billing another, and each answer says
+  which tier it billed. Flex suits throughput work. The same model can be
+  added twice, at two tiers.
+- **Bedrock API keys come in two kinds.** Short-term keys expire within
+  hours, so an endpoint needs a long-term one.
+
+### Keys
+
+**Each key is kept in the keychain as `ThisDeviceOnly`**, never synced, on
+the Mac that added the endpoint. It's never written to a log, the mesh log,
+`/health` or the window, and never sent to a peer. Built from source, with
+no keychain, it's in a file only the user can read, like the gateway's
+token.
+
+### This Mac only, or shared
+
+Each endpoint is one or the other, as its owner chooses, and starts as
+**This Mac only**: only this Mac's gateway uses it.
+
+**Shared with my devices**, it's one more host this device serves, listed in
+`/conflux/0/host` beside its model file and Apple's model
+([The host protocol](#the-host-protocol)), its model marked `paid`. Peers'
+gateways send it requests over iroh, and this Mac forwards them, so the key
+never leaves it. Its rate limit and daily cap are counted here, for every
+gateway together, since admission belongs to the host. Two Macs that each
+add the same account and share it are two hosts with two limits, and can
+spend twice as much, and the window says so beside the setting.
+
+An iPad runs no gateway and serves no endpoint.
+
+### Limits
+
+**A rate in requests per minute, and a cap on requests per day**, both set
+by the owner when the endpoint is added, and changed whenever they like.
+There's no unlimited setting, since the first request already costs money. A request's cost
+depends on its tokens, but a count of requests is known before a request
+runs, needs no prices, and can't be overshot by requests already running.
+
+- **The rate** is a token bucket that fills at that many requests a minute
+  and holds at most a minute's worth. An empty bucket makes the host busy,
+  with the time its next request is allowed, and the scheduler decides with
+  that as it decides with a slot that will free: wait for it, send the
+  request elsewhere, or answer `429` with `Retry-After` before the deadline.
+- **The cap** pauses the host for the rest of the day, local time, saying
+  "daily limit reached", in the window and in `/health`.
+- **Slots** limit how many requests run at once, so a minute's requests
+  aren't sent in one burst. By default they're set from the rate and the
+  endpoint's typical time, so requests of that time can use the whole rate.
+  The owner can set them instead.
+
+### How a paid host is scheduled
+
+A paid host is scheduled like this Mac's own host, with the gateway holding
+its slots, with these differences:
+
+- **No request ahead, and no hedged copies.** Neither would be free. A
+  request sent ahead hides a round trip conflux doesn't need to hide, and a
+  hedged copy is billed whether or not it wins.
+- **Timed by its typical time.** Its answers carry token counts but not
+  llama.cpp's timings, so it has no pace, as Apple's model has none
+  ([Deadlines](#deadlines)).
+- **The upstream's time is the request's time.** The call upstream times
+  out at what's left of the request's deadline, and a client that hangs up
+  closes it. Closing it stops nothing the provider has already started, and
+  it may still be billed.
+- **Not in the mesh's utilization or idle-with-work.** A paid host offers
+  slots it isn't worth filling, and would make a saturated mesh look idle.
+  Its own figures are shown beside it, like any host's.
+- **Nothing asks whether it's up.** Every request to it is paid for, so
+  conflux never sends one just to find out. It's available unless its last
+  answer said otherwise.
+
+**What its answers mean:**
+
+| Upstream | Taken as |
+|---|---|
+| `200` | An answer. When the request asked for JSON in `response_format` and the answer doesn't parse, it's declined instead, `unsupported_by_model`, and goes to another host: whether a provider enforces a schema varies by model, and isn't always documented |
+| `429` | Busy, never a failure. The host takes nothing more until the upstream's `Retry-After`, or for a second doubling to a minute |
+| `401`, or a `403` that isn't moderation | The key was refused. The host fails, saying so, and takes nothing until its owner changes the key |
+| A refusal the provider marks as moderation or a content filter | Declined, `content_filter`, as Apple's model's refusals are |
+| Too long for the model | Declined, `context_length_exceeded` |
+| Other `4xx` | Passed on to the client, as any runtime's |
+| `5xx`, a timeout, or no answer | A failure, sent to another host, as with any host |
+
+**A refusal written as an answer isn't seen.** A model that answers "I can't
+help with that", or "no" to everything, in an ordinary `200`, has answered as
+far as conflux can tell. Telling a refusal from an answer means reading the
+answer, which conflux doesn't do. A backstop takes refusals a runtime
+reports as one: a client that finds a refusal in an answer can send the
+request again with the paid model's exact ID.
+
+### Checking a paid model
+
+A paid model that reads images is checked the way every host is
+([Self-check](#self-check)), since a misconfigured model describes an image
+it never saw as fluently over the internet as on a Mac. It's checked when
+it's added, when its settings or key change, and not at every launch, since
+each check is paid for. The result is remembered, and a model that fails
+isn't served.
+
+### What an answer says
+
+**A paid model's ID is its endpoint's name, a slash, and its ID upstream**,
+such as `bedrock/google.gemma-4-31b` or
+`openrouter/google/gemma-3-27b-it`. The endpoint's name is the owner's,
+the preset's by default. So a paid model never shares an ID with a model
+the mesh runs itself, which [Model identity](#model-identity) needs: the
+same name can mean another quantization, or another model altogether.
+
+**Its fingerprint is what the provider says, and conflux can't check it.** It
+starts `remote:` so a client can tell it from one conflux computed, then the
+endpoint's name, the model the answer names, and the provider's own
+`system_fingerprint` when it sends one. OpenRouter can send the same model
+to different providers, running different quantizations, so its
+fingerprint names the provider that answered, and pinning one, with
+`provider`'s `order` and `allow_fallbacks: false`, keeps results
+comparable. A Bedrock answer names the model, with its version.
+
+`/v1/models` marks each paid model `paid: true`, and a host serving one
+reports no hardware. An answer from a paid model set as a backstop says
+why it went there, in `Conflux-Backstop`: `declined`, `deadline` or
+`unavailable`.
+
+### Spend
+
+`/health` shows, for each paid host, its rate, its daily cap and the
+requests it has used today, the tokens read and written, and the requests
+billed at each service tier, as the provider reported it. Dollars aren't
+tracked yet: they need prices, which Bedrock doesn't send. Tokens undercount
+a model that reasons before it answers, such as Gemma 4: its reasoning is
+billed as written tokens, and Chat Completions doesn't return it.
+
 ## Expectations
 
 These are rough estimates, to be replaced by measurements:
@@ -1055,3 +1280,6 @@ These are rough estimates, to be replaced by measurements:
 - **A remote endpoint's facts.** Whether its context and image support come
   from the endpoint, or the owner enters them, which would break the rule
   that facts are read, never set ([What `any` promises](#what-any-promises)).
+- **Refusals written as answers.** A model that refuses in an ordinary answer
+  isn't sent to another host, or to a backstop, because conflux doesn't read
+  answers ([Paid endpoints](#paid-endpoints)).
