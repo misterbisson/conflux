@@ -1035,8 +1035,10 @@ pretend every engine accepts the same requests.
 
 ## Paid endpoints
 
-> **Status: planned** ([plan.md](plan.md#paid-endpoints)). Nothing here is
-> built yet.
+> **Status: step 1 built** ([plan.md](plan.md#paid-endpoints)): an endpoint
+> host reached by its exact ID, with the presets, limits, keys and
+> self-check, this Mac only ([What's built](#whats-built)). The **Answers**
+> setting and backstops, spend, and sharing are planned.
 
 A gateway can also send requests to an OpenAI-compatible API that its owner
 pays for: Amazon Bedrock, OpenRouter, or any other service with the same
@@ -1246,6 +1248,43 @@ comparable. A Bedrock answer names the model, with its version.
 reports no hardware. An answer from a paid model set as a backstop says
 why it went there, in `Conflux-Backstop`: `declined`, `deadline` or
 `unavailable`.
+
+### What's built
+
+Step 1 of [the plan](plan.md#paid-endpoints):
+
+- **An `Endpoint`, saved with the node's other settings**: its name,
+  preset, whole URL, fields, rate, daily cap, optional slots, This Mac only,
+  whether it takes a key, and its enabled models. `conflux serve` reads the
+  same from `--endpoints <file>`, where a preset fills in what's left out.
+- **An `EndpointHost` for each enabled model**, on the Mac only. It replaces
+  `model`, merges the endpoint's fields under the request's own, objects
+  included, so a request's `provider` keeps `require_parameters`, sends the
+  key as a bearer token, and times the call out at what's left of the
+  deadline. It maps answers as the table above says, and reports its model
+  `paid` and `remote`, with no hardware.
+- **Exact IDs only.** `paid` models are left out of everything `any` and
+  tags reach, aliases included, until backstops come, and hedged copies
+  never go to one.
+- **Limits.** A `RequestBudget` per endpoint, shared by its models: the
+  bucket and the cap, from an injected clock in tests. The day's count is
+  kept between launches. A host out of requests is `limited(until:)`, a
+  state any host can report: the scheduler waits for it as for a slot that
+  frees then, reading it again at that time, or, when even the soonest
+  limited host couldn't finish inside the deadline and no other host could
+  take the request, answers `429` with `Retry-After` at once. A wait of a
+  minute or less shows as Busy, a longer one, such as the daily cap, as
+  Paused, saying why. Slots are worked out from the rate and the host's
+  typical time, ten seconds until one completes, for each model, unless the
+  owner sets them.
+- **Keys** in the keychain as a generic password, device only, readable
+  after first unlock; with `conflux serve`, in a `key_file` only the user
+  can read, refused otherwise. A key prints as `<key>`, and an answer that
+  echoes it is redacted before it's logged or passed on.
+- **The self-check**, run when a model is added or its settings or key
+  change, and remembered against a hash of the URL, fields, model settings
+  and key. A failure that wasn't the model's, no answer or `429`, isn't
+  remembered, and the check runs again five minutes later.
 
 ### Spend
 

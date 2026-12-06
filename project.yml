@@ -179,6 +179,15 @@ targets:
         #   endpoint ID, a public key, with a name and a date, as a keychain
         #   item iCloud Keychain syncs between the user's devices. Storage
         #   through the operating system's keychain: nothing is encrypted here.
+        # - Sources/ConfluxCore/EndpointKeys.swift: keeps each paid endpoint's
+        #   bearer key, a secret the owner pastes, as a keychain item this
+        #   device only, and takes the SHA-256 of it, through CryptoKit, to
+        #   remember a self-check against the key it ran with. Storage through
+        #   the operating system's keychain, and a fingerprint: no key of
+        #   conflux's, nothing encrypted here.
+        # - Sources/ConfluxCore/EndpointHost.swift: sends requests to the paid
+        #   endpoint the owner set up, over HTTPS when its URL is https, through
+        #   URLSession: the operating system's TLS. conflux implements none.
         # - apple-iroh v0.10.0: iroh's connections between the user's own
         #   devices, and to its relays, are QUIC with TLS 1.3, and each device's
         #   identity is an Ed25519 key. The cryptography is compiled into the
@@ -186,7 +195,8 @@ targets:
         #   those IETF standards, not proprietary cryptography. It authenticates
         #   peers and protects the requests and answers between them.
         # - The gateway serves plain HTTP on loopback (HTTPServer.swift), and
-        #   LlamaServerHost talks plain HTTP to llama-server on loopback. No TLS.
+        #   LlamaServerHost talks plain HTTP to llama-server on loopback. No TLS
+        #   of conflux's own anywhere.
         # - llama.framework holds no cryptography.
         #
         # The answer, the maintainer's (2026-11-07), for App Store Connect: the

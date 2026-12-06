@@ -461,7 +461,9 @@ The first use is a cheap vision model upstream for the images Apple's model
 declines. Steps 1 and 2 cover it, through any preset, a custom endpoint on
 loopback in front of a proxy included.
 
-1. **An endpoint host, reached by its ID.** An `InferenceHost` that forwards
+1. **An endpoint host, reached by its ID.** *Built*, except a live request
+   to each provider, which costs money and waits for the owner's go-ahead
+   ([design.md](design.md#whats-built)). An `InferenceHost` that forwards
    requests to an endpoint's URL, as `LlamaServerHost` forwards them to
    `llama-server`, without a process to run. The Bedrock (Mantle),
    OpenRouter (with `require_parameters`) and custom presets; fields added
@@ -486,6 +488,11 @@ loopback in front of a proxy included.
    burst held to the rate, the cap pausing the host until the next day, and
    the scheduler answering `429` with the right `Retry-After`, rather than
    waiting past a deadline for the next allowed request.
+
+   *Where it stands:* everything but the live requests is shown by tests
+   against a stand-in endpoint on loopback, a custom endpoint with no key
+   among them. Requests to Bedrock and OpenRouter themselves haven't been
+   made: each costs money, and waits for the owner to run them.
 
 2. **Paid models as backstops.** The **Answers** setting for each paid
    model, a backstop by default, with `local` never met by one. No request

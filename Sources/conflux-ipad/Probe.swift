@@ -260,7 +260,7 @@ final class Probe {
                 result.outcome = .failed
                 result.detail = "the timed request failed: \(error)"
             }
-        case .failed(let why), .starting(let why), .paused(let why):
+        case .failed(let why), .starting(let why), .paused(let why), .limited(_, let why):
             result.outcome = .failed
             result.detail = why
         case .offline:
