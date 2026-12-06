@@ -262,6 +262,38 @@ contribution is measured against the effort of keeping it there.
      answer's timings, with each host's pace in `/health`. *Left*: a first
      guess from the model file's size and the chip, before a host's first
      answer, and measuring how close the estimates come on real work.
+  3. **What `any` promises** ([design.md](design.md#what-any-promises),
+     [clients.md](clients.md#what-any-will-promise)). *Planned.* `any`
+     reaches every model not held back, so one request can land on models
+     far apart in quality, context and what they enforce, and finds out by
+     being declined. It follows the rules established gateways share: the
+     owner sets what a name reaches, a request only narrows it, and needs
+     are checked before sending. In parts:
+     - **What the request needs, from its body**: images, `tools`, a schema
+       feature a host can't enforce, which each host lists in the host
+       protocol, and a request clearly too long for a model's context. `400`
+       with `unsupported_by_model` when nothing served meets them.
+     - **Answers as three settings**: any request it meets, only when asked,
+       or as a backstop. In the app in place of the switch that holds a
+       model back, and `conflux serve --answers any|asked|backstop`, with
+       `--only-when-asked` kept as `asked`. Backstops after every other host
+       a request accepts, overflow included, with `Conflux-Backstop` saying
+       why and `/health` counting it. A backstop declines requests a gateway
+       didn't mark for it, so an older gateway can't send it work first. An
+       iPad keeps its defaults until its app can set tags.
+     - **Groups in `/v1/models`**, in `groups` beside `data`, each tag with
+       its members and what all of them guarantee, and the `local` fact.
+     - **With paid remote endpoints**, planned separately: a backstop by
+       default, with a rate and a daily cap for each endpoint.
+
+     **Done when:** in a mesh serving Apple's model, a small model file that
+     reads images, and a large one that reads images set as a backstop, a
+     request with an image never reaches a text-only model, a long one or
+     one with `tools` never reaches Apple's model, an `any-vision` request
+     that Apple's model declines goes to the small model, and one that Apple's
+     model declines and the small model can't take in time goes to the
+     backstop, saying so. A request for the backstop's tag from a gateway
+     that doesn't know backstops is declined by it.
 
   **Done when:** a mesh serving Apple's model and a small model file beside
   a large one held back sends image descriptions only to the small ones,
