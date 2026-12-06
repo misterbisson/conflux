@@ -218,6 +218,8 @@ public final class Gateway: Sendable {
                                  code: "unavailable", headers: [(ContractHeader.retryAfter, "5")])
         case .unknownModel(let message):
             return Gateway.error(404, message, type: "invalid_request_error", code: "model_not_found")
+        case .unsupported(let message):
+            return Gateway.error(400, message, type: "invalid_request_error", code: "unsupported_by_model")
         case .draining(let retryAfter):
             return Gateway.error(503, "this gateway is draining: it finishes what it has and takes nothing new",
                                  type: "server_error", code: "draining",

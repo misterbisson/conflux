@@ -16,6 +16,12 @@ enum ResponseFormat {
         case unsupported(String)
     }
 
+    /// The keywords it can't enforce, which an in-process llama.cpp host
+    /// lists in `/conflux/0/host` so gateways send schemas that use them
+    /// elsewhere. A `$ref` outside the document is still declined when it
+    /// arrives.
+    static let unenforced = ["pattern"]
+
     /// The grammar for the request's response_format, or nil when it names
     /// none or asks for text. As llama-server reads it: `json_object`, or
     /// `json_schema` without a schema, means any object.

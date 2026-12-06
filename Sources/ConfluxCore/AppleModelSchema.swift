@@ -38,6 +38,13 @@ indirect enum AppleModelSchema: Equatable, Sendable {
 
     typealias Failure = AppleModelRequest.Failure
 
+    /// The keywords it can't enforce, which its host lists in
+    /// `/conflux/0/host` so gateways send schemas that use them elsewhere.
+    /// What `Converter` refuses for other reasons, such as a schema that
+    /// refers to itself or an object whose properties aren't listed, is
+    /// still declined when it arrives.
+    static let unenforced = ["allOf", "format", "maxLength", "minLength", "pattern", "prefixItems"]
+
     /// Large enough for any schema a client writes, small enough that
     /// references used many times over can't expand without end.
     static let sizeLimit = 2000
