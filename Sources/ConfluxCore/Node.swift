@@ -37,11 +37,15 @@ public struct NodeSettings: Sendable, Equatable, Codable {
     /// again gets its labels back. A model with none here has its defaults
     /// (`ModelLabels.defaults(for:)`).
     public var labels: [String: ModelLabels]
+    /// Paid endpoints this Mac's gateway sends requests to, as their owner
+    /// set them (`Endpoint`). Their keys are kept apart, in the keychain.
+    public var endpoints: [Endpoint]
 
     public init(host: ModelConfig? = nil, port: UInt16 = 8090, requireToken: Bool = true, peers: [String] = [],
                 iCloudKeychain: Bool = true, listedID: String? = nil,
                 appleModel: AppleModelSettings = AppleModelSettings(), gateway: Bool = true,
-                coolDown: Bool = false, servesModelFile: Bool = true, labels: [String: ModelLabels] = [:]) {
+                coolDown: Bool = false, servesModelFile: Bool = true, labels: [String: ModelLabels] = [:],
+                endpoints: [Endpoint] = []) {
         self.host = host
         self.servesModelFile = servesModelFile
         self.port = port
@@ -53,6 +57,7 @@ public struct NodeSettings: Sendable, Equatable, Codable {
         self.gateway = gateway
         self.coolDown = coolDown
         self.labels = labels
+        self.endpoints = endpoints
     }
 
     /// What the owner says about a model, or its defaults.
@@ -81,6 +86,7 @@ public struct NodeSettings: Sendable, Equatable, Codable {
         gateway = try values.decodeIfPresent(Bool.self, forKey: .gateway) ?? true
         coolDown = try values.decodeIfPresent(Bool.self, forKey: .coolDown) ?? false
         labels = try values.decodeIfPresent([String: ModelLabels].self, forKey: .labels) ?? [:]
+        endpoints = try values.decodeIfPresent([Endpoint].self, forKey: .endpoints) ?? []
     }
 }
 
@@ -198,6 +204,16 @@ public final class ConfluxNode: @unchecked Sendable {
     /// What the owner says about each model, by its ID
     /// (`NodeSettings.labels`).
     private var labels: [String: ModelLabels] = [:]
+    #if os(macOS)
+    /// Each paid endpoint's model, by host ID, and what it was made from,
+    /// so a change of settings or key replaces it.
+    private var endpointHosts: [String: (host: EndpointHost, signature: String)] = [:]
+    /// Each endpoint's limits, shared by its models, and what they were
+    /// made from.
+    private var endpointLimits: [UUID: (limits: EndpointLimits, signature: String)] = [:]
+    private let endpointUsage = EndpointUsage()
+    private let endpointChecks = EndpointChecks()
+    #endif
     /// How often a running node reads the directory. The keychain sends no
     /// notice of changes, so it asks.
     static let directoryInterval: Duration = .seconds(10)
@@ -270,6 +286,10 @@ public final class ConfluxNode: @unchecked Sendable {
             lock.withLock { self.apple = apple }
             await serve(apple)
         }
+        #if os(macOS)
+        // Only a gateway sends them requests.
+        if settings.gateway { await setEndpoints(settings.endpoints) }
+        #endif
 
         let directory = settings.iCloudKeychain ? directory : nil
         let manual = settings.peers.filter(DeviceIdentity.isEndpointID)
@@ -750,8 +770,73 @@ public final class ConfluxNode: @unchecked Sendable {
         }
         await scheduler.stopRefreshing()
         for host in hosts { await scheduler.remove(hostID: host.id) }
+        #if os(macOS)
+        await setEndpoints([])
+        #endif
         if lock.withLock({ defer { started = false }; return started }) { events?.record("node", "stopped") }
     }
+
+    #if os(macOS)
+    /// Serves these paid endpoints' models, and no others: a model whose
+    /// endpoint's settings or key changed is replaced, and one that's gone
+    /// stops at once, each request it runs going to another host. A new or
+    /// changed model runs its self-check; one that hasn't changed takes the
+    /// result it last had. An endpoint with a problem (`Endpoint.problem`)
+    /// is left out, and the event log says why.
+    public func setEndpoints(_ endpoints: [Endpoint]) async {
+        var wanted: [String: (endpoint: Endpoint, model: EndpointModel, key: EndpointKey?, problem: String?,
+                              signature: String)] = [:]
+        let problems = Endpoint.problems(endpoints)
+        let names = endpoints.map(\.name)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        for endpoint in endpoints where endpoint.problem == nil && names.filter({ $0 == endpoint.name }).count == 1 {
+            var key: EndpointKey?, problem: String?
+            do throws(EndpointKeys.Problem) { key = try EndpointKeys.key(for: endpoint) } catch { problem = "\(error)" }
+            let settings = (try? encoder.encode(endpoint)).map { String(decoding: $0, as: UTF8.self) } ?? ""
+            for model in endpoint.models {
+                let id = EndpointHost.hostID(endpoint: endpoint.name, model: model.upstreamID)
+                wanted[id] = (endpoint, model, key, problem,
+                              [settings, model.upstreamID, key?.digest ?? problem ?? "no key"].joined(separator: "\n"))
+            }
+        }
+        for problem in problems { events?.record("node", "endpoint not served: \(problem)") }
+
+        let (gone, added) = lock.withLock { () -> ([EndpointHost], [EndpointHost]) in
+            var gone: [EndpointHost] = []
+            for (id, served) in endpointHosts where wanted[id]?.signature != served.signature {
+                gone.append(served.host)
+                endpointHosts[id] = nil
+            }
+            var added: [EndpointHost] = []
+            for (id, want) in wanted where endpointHosts[id] == nil {
+                let limitsSignature = "\(want.endpoint.requestsPerMinute)/\(want.endpoint.requestsPerDay)"
+                let limits: EndpointLimits
+                if let known = endpointLimits[want.endpoint.id], known.signature == limitsSignature {
+                    limits = known.limits
+                } else {
+                    limits = EndpointLimits(endpoint: want.endpoint, usage: endpointUsage)
+                    endpointLimits[want.endpoint.id] = (limits, limitsSignature)
+                }
+                let host = EndpointHost(endpoint: want.endpoint, model: want.model, key: want.key,
+                                        keyProblem: want.problem, limits: limits, checks: endpointChecks)
+                endpointHosts[id] = (host, want.signature)
+                added.append(host)
+            }
+            let used = Set(endpointHosts.values.map(\.host.endpoint.id))
+            endpointLimits = endpointLimits.filter { used.contains($0.key) }
+            return (gone, added)
+        }
+        for host in gone {
+            await scheduler.retire(hostID: host.id, cancelling: true)
+            host.stop()
+        }
+        for host in added {
+            await scheduler.add(host)
+            Task { await host.start() }
+        }
+    }
+    #endif
 
     private func stopMesh() async {
         let (service, mesh, remotes) = lock.withLock { () -> (HTTPServer?, Mesh?, [PeerHosts]) in

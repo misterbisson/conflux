@@ -487,6 +487,10 @@ public actor Scheduler {
             case .failed(let why): return .failed(why)
             case .starting(let why): return .starting(why)
             case .paused(let why): return .paused(why)
+            // A wait of a minute or less is a rate refilling, or an
+            // endpoint's backoff: busy. Longer, such as a daily cap, it's
+            // paused, saying why.
+            case .limited(let until, let why): return until.timeIntervalSinceNow > 60 ? .paused(why) : .busy
             case .available: break
             }
             switch intent {
@@ -502,6 +506,14 @@ public actor Scheduler {
         /// pace once that's known, otherwise its typical time, the same for
         /// any request. Nil for a host not yet timed.
         func expected(_ size: RequestSize) -> Double? { pace.seconds(for: size) ?? typical }
+
+        /// When a host allowed no request now will take its next: a paid
+        /// endpoint out of requests for the minute or the day. Its slot
+        /// frees then, as far as deadlines go.
+        var limitedUntil: Date? {
+            guard intent == .serving, model != nil, case .limited(let until, _) = availability else { return nil }
+            return until
+        }
 
         /// Exponentially weighted, so a host that warms up or throttles is
         /// tracked within a few requests.
@@ -566,6 +578,9 @@ public actor Scheduler {
     private var generations: [String: Int] = [:]
     private var fingerprints: [String: String] = [:]
     private var watchers: [UUID: (host: String, continuation: CheckedContinuation<Void, Never>)] = [:]
+    /// When each limited host is next read, at the time it said its next
+    /// request is allowed, so a request waiting for it gets it then.
+    private var wakes: [String: Date] = [:]
 
     /// A request that clients sending the same key share. It runs while any
     /// of them waits for it.
@@ -723,6 +738,13 @@ public actor Scheduler {
         entries[id]?.model = model
         entries[id]?.availability = availability
         if let model { seen[model.id] = model }
+        if case .limited(let until, _) = availability, wakes[id] != until {
+            wakes[id] = until
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(max(0.01, until.timeIntervalSinceNow + 0.01)))
+                await self?.woke(id, at: until)
+            }
+        }
         if let report, report.at > (entries[id]?.report?.at ?? .distantPast) {
             entries[id]?.report = report
             entries[id]?.full = false
@@ -731,6 +753,12 @@ public actor Scheduler {
                 noteSlots(busy: busy, offered: offered, at: report.at, for: id)
             }
         }
+    }
+
+    private func woke(_ id: String, at until: Date) async {
+        guard wakes[id] == until else { return }
+        wakes[id] = nil
+        await refresh(hostID: id)
     }
 
     public func startRefreshing(every interval: Duration = .seconds(1)) {
@@ -876,7 +904,7 @@ public actor Scheduler {
             }
             return .unknownModel(describe(choice))
         }
-        if !eligible.contains(where: { $0.capacity > 0 || !$0.active.isEmpty }) {
+        if !eligible.contains(where: { $0.capacity > 0 || !$0.active.isEmpty || $0.limitedUntil != nil }) {
             let starting = eligible.contains { if case .starting = $0.availability { true } else { false } }
             let why = eligible.compactMap { $0.state.detail }.first ?? "no host is taking work"
             return unavailable(retryAfter: starting ? 5 : 30, why)
@@ -894,6 +922,12 @@ public actor Scheduler {
         while true {
             // Its client has gone: no one would read the answer.
             if Task.isCancelled { return .cancelled }
+            // Only limited hosts could take it: worth waiting for only if
+            // the soonest would still finish it in time.
+            if let retryAfter = limitedWait(choice: choice, size: size, excluding: tried, until: queueUntil) {
+                busyCount += 1
+                return .busy(retryAfter: retryAfter)
+            }
             let asked = Date()
             let acquired = await acquire(choice: choice, size: size, excluding: tried, until: queueUntil,
                                          remaining: remaining)
@@ -949,6 +983,13 @@ public actor Scheduler {
                         return .busy(retryAfter: estimateWait(choice))
                     }
                     return unavailable(retryAfter: estimateWait(choice), "the deadline passed while the request was running")
+                }
+                if case .busy = error, entries[hostID]?.report == nil {
+                    // A paid endpoint out of requests says so as busy. If
+                    // it's now limited, the request waits for it, or goes
+                    // elsewhere, as for any limited host.
+                    await read(hostID)
+                    if entries[hostID]?.limitedUntil != nil { continue }
                 }
                 if case .busy = error, entries[hostID]?.report?.pulls == true {
                     // Another gateway took the slot first. The request waits
@@ -1430,7 +1471,8 @@ public actor Scheduler {
         let excluding = attempt.tried.union(attempt.failed).union([running.lease.host])
         let remaining = attempt.remaining()
         let idle = order.compactMap { host -> (id: String, model: ModelInfo, typical: Double)? in
-            guard let entry = entries[host], entry.free > 0, let model = entry.model,
+            // Never a paid host: a hedged copy is billed whether or not it wins.
+            guard let entry = entries[host], entry.free > 0, let model = entry.model, !model.paid,
                   rank(entry, for: attempt.choice, size: attempt.size, excluding: excluding,
                        remaining: remaining) != nil else { return nil }
             return (host, model, entry.expected(attempt.size) ?? .infinity)
@@ -1461,11 +1503,38 @@ public actor Scheduler {
         }
     }
 
+    /// When no host could take a request but limited ones, which allow no
+    /// request until some time: the seconds a client should wait, if even
+    /// the soonest of them couldn't finish it by `until`. Nil when one
+    /// could, so the request waits for it, or when another host could take
+    /// it, now or once its slot frees.
+    private func limitedWait(choice: ModelChoice, size: RequestSize, excluding: Set<String>, until: Date) -> Int? {
+        let accepted = entries.values.filter {
+            !excluding.contains($0.host.id) && $0.model.map { choice.rank($0) != nil } ?? false
+        }
+        guard !accepted.contains(where: { $0.capacity > 0 }) else { return nil }
+        let limited = accepted.compactMap { entry in entry.limitedUntil.map { ($0, entry.expected(size) ?? 0) } }
+        guard let soonest = limited.min(by: { $0.0 < $1.0 }) else { return nil }
+        // The queue's end leaves room for the quickest host; this one needs
+        // its own time beyond that.
+        let quickest = accepted.compactMap { $0.expected(size) }.min() ?? 0
+        guard soonest.0.addingTimeInterval(soonest.1 - quickest) > until else { return nil }
+        return max(1, Int(soonest.0.timeIntervalSinceNow.rounded(.up)))
+    }
+
     /// Seconds until a slot is likely to free up for this choice.
     func estimateWait(_ choice: ModelChoice) -> Int {
         let hosts = entries.values.filter { $0.model.map { choice.rank($0) != nil } ?? false && $0.capacity > 0 }
         let capacity = hosts.reduce(0) { $0 + $1.capacity }
-        guard capacity > 0 else { return 30 }
+        // A host allowed no request now frees at the time it said.
+        let limited = entries.values.filter { $0.model.map { choice.rank($0) != nil } ?? false }
+            .compactMap(\.limitedUntil).min().map { max(1, Int($0.timeIntervalSinceNow.rounded(.up))) }
+        guard capacity > 0 else { return limited ?? 30 }
+        if let limited { return min(limited, estimateWait(hosts: hosts, capacity: capacity, choice: choice)) }
+        return estimateWait(hosts: hosts, capacity: capacity, choice: choice)
+    }
+
+    private func estimateWait(hosts: [Entry], capacity: Int, choice: ModelChoice) -> Int {
         let now = Date()
         var soonest = Double.infinity
         var typical = 0.0

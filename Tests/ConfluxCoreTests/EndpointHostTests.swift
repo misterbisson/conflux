@@ -1,0 +1,671 @@
+import Foundation
+import Testing
+@testable import ConfluxCore
+
+#if os(macOS)
+/// A stand-in for a paid endpoint, on loopback: it records what it's sent
+/// and answers as each test scripts. No test reaches a real provider.
+final class Upstream: @unchecked Sendable {
+    private let lock = NSLock()
+    private var received: [HTTPRequest] = []
+    private var script: @Sendable (HTTPRequest) async -> HTTPResponse
+    private var server: HTTPServer?
+    private(set) var port: UInt16 = 0
+
+    init(_ script: @escaping @Sendable (HTTPRequest) async -> HTTPResponse = { _ in Upstream.chat("hi") }) {
+        self.script = script
+    }
+
+    static func start(_ script: @escaping @Sendable (HTTPRequest) async -> HTTPResponse = { _ in Upstream.chat("hi") })
+        async throws -> Upstream {
+        let upstream = Upstream(script)
+        let server = HTTPServer { [upstream] request in await upstream.handle(request) }
+        upstream.port = try await server.start(port: 0)
+        upstream.server = server
+        return upstream
+    }
+
+    private func handle(_ request: HTTPRequest) async -> HTTPResponse {
+        let script = lock.withLock { () -> @Sendable (HTTPRequest) async -> HTTPResponse in
+            received.append(request)
+            return self.script
+        }
+        return await script(request)
+    }
+
+    func answer(_ script: @escaping @Sendable (HTTPRequest) async -> HTTPResponse) {
+        lock.withLock { self.script = script }
+    }
+
+    var requests: [HTTPRequest] { lock.withLock { received } }
+    var url: String { "http://127.0.0.1:\(port)/v1/chat/completions" }
+    func stop() { server?.stop() }
+
+    /// A chat completion, as OpenAI-compatible endpoints answer.
+    static func chat(_ content: String, model: String = "up-model-v1", finish: String = "stop",
+                     extra: [String: Any] = [:]) -> HTTPResponse {
+        var object: [String: Any] = [
+            "id": "chatcmpl-test", "object": "chat.completion", "created": 0, "model": model,
+            "choices": [["index": 0, "message": ["role": "assistant", "content": content], "finish_reason": finish]],
+            "usage": ["prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7],
+        ]
+        object.merge(extra) { $1 }
+        return .json(200, object)
+    }
+
+    static func error(_ status: Int, _ message: String, code: String? = nil,
+                      headers: [(name: String, value: String)] = []) -> HTTPResponse {
+        var error: [String: Any] = ["message": message, "type": "error"]
+        error["code"] = code
+        return .json(status, ["error": error], headers: headers)
+    }
+}
+
+/// A clock a test moves by hand.
+final class TestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: Date
+    init(_ start: Date) { current = start }
+    var now: Date { lock.withLock { current } }
+    func advance(_ seconds: TimeInterval) { lock.withLock { current = current.addingTimeInterval(seconds) } }
+    func set(_ date: Date) { lock.withLock { current = date } }
+}
+
+/// A key made up for the test: never a real one.
+func fakeKey() -> String { "conflux-test-key-\(UUID().uuidString)" }
+
+func testEndpoint(_ url: String, name: String = "paid", perMinute: Int = 600, perDay: Int = 100_000,
+                  fields: [String: JSONValue] = [:], usesKey: Bool = true, slots: Int? = nil,
+                  models: [EndpointModel] = [EndpointModel(upstreamID: "up-model", capabilities: [.text, .vision],
+                                                           tags: ["image-description"])]) -> Endpoint {
+    Endpoint(name: name, preset: .custom, url: url, fields: fields, requestsPerMinute: perMinute,
+             requestsPerDay: perDay, slots: slots, usesKey: usesKey, models: models)
+}
+
+func testHost(_ endpoint: Endpoint, key: String? = fakeKey(), clock: TestClock? = nil,
+              calendar: Calendar = .current, usage: EndpointUsage? = nil,
+              checks: EndpointChecks? = nil) -> EndpointHost {
+    let limits = clock.map { clock in EndpointLimits(endpoint: endpoint, clock: { clock.now }, calendar: calendar,
+                                                     usage: usage) }
+        ?? EndpointLimits(endpoint: endpoint, calendar: calendar, usage: usage)
+    return EndpointHost(endpoint: endpoint, model: endpoint.models[0], key: key.map(EndpointKey.init),
+                        limits: limits, checks: checks)
+}
+
+func chatBody(model: String = "paid/up-model", extra: [String: Any] = [:]) -> Data {
+    var object: [String: Any] = ["model": model, "messages": [["role": "user", "content": "hello"]]]
+    object.merge(extra) { $1 }
+    return try! JSONSerialization.data(withJSONObject: object)
+}
+
+func json(_ data: Data) -> [String: Any] {
+    (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+}
+
+func errorCode(_ reply: HostReply) -> String? { (json(reply.body)["error"] as? [String: Any])?["code"] as? String }
+
+@Suite(.serialized) struct EndpointHostTests {
+    // MARK: The request
+
+    @Test func rewritesTheRequestForTheEndpoint() async throws {
+        let upstream = try await Upstream.start()
+        defer { upstream.stop() }
+        let key = fakeKey()
+        let endpoint = testEndpoint(upstream.url, fields: [
+            "service_tier": .string("default"),
+            "provider": .object(["require_parameters": .bool(true)]),
+            "added": .number(1),
+        ])
+        let host = testHost(endpoint, key: key)
+        await host.start()
+        let reply = try await host.complete(chatBody(extra: [
+            "service_tier": "flex", "provider": ["order": ["A"]], "temperature": 0.5,
+        ]), timeout: 10)
+        #expect(reply.status == 200)
+
+        let sent = try #require(upstream.requests.first)
+        #expect(sent.method == "POST" && sent.path == "/v1/chat/completions")
+        #expect(sent.header("Authorization") == "Bearer \(key)")
+        let body = json(sent.body)
+        #expect(body["model"] as? String == "up-model")
+        // The request's own fields are kept, and the endpoint's added.
+        #expect(body["service_tier"] as? String == "flex")
+        #expect(body["added"] as? Int == 1)
+        #expect(body["temperature"] as? Double == 0.5)
+        let provider = try #require(body["provider"] as? [String: Any])
+        #expect(provider["order"] as? [String] == ["A"])
+        #expect(provider["require_parameters"] as? Bool == true)
+        #expect((body["messages"] as? [[String: Any]])?.first?["content"] as? String == "hello")
+    }
+
+    @Test func sendsNoKeyToAnEndpointThatTakesNone() async throws {
+        let upstream = try await Upstream.start()
+        defer { upstream.stop() }
+        let host = testHost(testEndpoint(upstream.url, usesKey: false), key: nil)
+        await host.start()
+        #expect(await host.availability == .available)
+        _ = try await host.complete(chatBody(), timeout: 10)
+        #expect(upstream.requests.first?.header("Authorization") == nil)
+    }
+
+    @Test func failsWithoutTheKeyItNeeds() async throws {
+        let host = testHost(testEndpoint("https://example.invalid/v1/chat/completions"), key: nil)
+        await host.start()
+        guard case .failed(let why) = await host.availability else { Issue.record("not failed"); return }
+        #expect(why.contains("no key"))
+    }
+
+    // MARK: What its answers mean
+
+    @Test func anAnswerNamesTheModelAndTheProvidersFingerprint() async throws {
+        let upstream = try await Upstream.start { _ in
+            Upstream.chat("hi", extra: ["system_fingerprint": "fp_123", "provider": "SomeProvider"])
+        }
+        defer { upstream.stop() }
+        let host = testHost(testEndpoint(upstream.url))
+        await host.start()
+        let reply = try await host.complete(chatBody(), timeout: 10)
+        #expect(reply.status == 200 && !reply.retryElsewhere)
+        let model = try #require(reply.model)
+        #expect(model.id == "paid/up-model")
+        #expect(model.fingerprint == "remote:paid/up-model-v1:SomeProvider:fp_123")
+        #expect(model.paid && model.remote)
+    }
+
+    @Test func jsonThatDoesntParseIsDeclined() async throws {
+        let upstream = try await Upstream.start { _ in Upstream.chat("Sure! Here it is: {not json") }
+        defer { upstream.stop() }
+        let host = testHost(testEndpoint(upstream.url))
+        await host.start()
+        let asked = chatBody(extra: ["response_format": ["type": "json_object"]])
+        let declined = try await host.complete(asked, timeout: 10)
+        #expect(declined.status == 400 && declined.retryElsewhere)
+        #expect(errorCode(declined) == "unsupported_by_model")
+
+        // Asked for nothing in particular, the same answer is an answer.
+        #expect(try await host.complete(chatBody(), timeout: 10).status == 200)
+        // And JSON that parses, even fenced, is.
+        upstream.answer { _ in Upstream.chat("```json\n{\"a\": 1}\n```") }
+        let schema = chatBody(extra: ["response_format": ["type": "json_schema", "json_schema": ["name": "x"]]])
+        #expect(try await host.complete(schema, timeout: 10).status == 200)
+    }
+
+    @Test func aContentFilterFinishIsDeclined() async throws {
+        let upstream = try await Upstream.start { _ in Upstream.chat("", finish: "content_filter") }
+        defer { upstream.stop() }
+        let host = testHost(testEndpoint(upstream.url))
+        await host.start()
+        let reply = try await host.complete(chatBody(), timeout: 10)
+        #expect(reply.retryElsewhere && errorCode(reply) == "content_filter")
+    }
+
+    @Test func busyBacksOffUntilRetryAfter() async throws {
+        let upstream = try await Upstream.start { _ in
+            Upstream.error(429, "slow down", headers: [("Retry-After", "7")])
+        }
+        defer { upstream.stop() }
+        let clock = TestClock(Date())
+        let host = testHost(testEndpoint(upstream.url), clock: clock)
+        await host.start()
+        await #expect(throws: HostError.busy("the endpoint said it's busy")) {
+            try await host.complete(chatBody(), timeout: 10)
+        }
+        guard case .limited(let until, _) = await host.availability else { Issue.record("not limited"); return }
+        #expect(abs(until.timeIntervalSince(clock.now) - 7) < 0.01)
+        clock.advance(7.5)
+        #expect(await host.availability == .available)
+    }
+
+    @Test func busyWithoutRetryAfterBacksOffASecondDoubling() async throws {
+        let upstream = try await Upstream.start { _ in Upstream.error(429, "slow down") }
+        defer { upstream.stop() }
+        let clock = TestClock(Date())
+        let host = testHost(testEndpoint(upstream.url), clock: clock)
+        await host.start()
+        var waits: [TimeInterval] = []
+        for _ in 0..<8 {
+            _ = try? await host.complete(chatBody(), timeout: 10)
+            guard case .limited(let until, _) = await host.availability else { break }
+            waits.append((until.timeIntervalSince(clock.now) * 10).rounded() / 10)
+            clock.set(until.addingTimeInterval(0.01))
+        }
+        #expect(waits == [1, 2, 4, 8, 16, 32, 60, 60])
+    }
+
+    @Test func aRefusedKeyFailsTheHost() async throws {
+        for status in [401, 403] {
+            let upstream = try await Upstream.start { _ in Upstream.error(status, "invalid api key") }
+            defer { upstream.stop() }
+            let host = testHost(testEndpoint(upstream.url))
+            await host.start()
+            await #expect(throws: HostError.failed(status: status, message: "the endpoint refused the key")) {
+                try await host.complete(chatBody(), timeout: 10)
+            }
+            guard case .failed(let why) = await host.availability else { Issue.record("not failed"); return }
+            #expect(why.contains("refused the key"))
+            // And takes nothing more until the key changes.
+            await #expect(throws: HostError.self) { try await host.complete(chatBody(), timeout: 10) }
+            #expect(upstream.requests.count == 1)
+        }
+    }
+
+    @Test func moderationIsDeclinedAsContentFilter() async throws {
+        let upstream = try await Upstream.start { _ in
+            Upstream.error(403, "Your input was flagged by moderation", code: "moderation")
+        }
+        defer { upstream.stop() }
+        let host = testHost(testEndpoint(upstream.url))
+        await host.start()
+        let reply = try await host.complete(chatBody(), timeout: 10)
+        #expect(reply.status == 400 && reply.retryElsewhere && errorCode(reply) == "content_filter")
+        #expect(await host.availability == .available)
+
+        upstream.answer { _ in Upstream.error(400, "The request was blocked by a guardrail") }
+        #expect(errorCode(try await host.complete(chatBody(), timeout: 10)) == "content_filter")
+    }
+
+    @Test func tooLongIsDeclinedAsContextLengthExceeded() async throws {
+        let upstream = try await Upstream.start { _ in
+            Upstream.error(400, "This model's maximum context length is 8192 tokens", code: "context_length_exceeded")
+        }
+        defer { upstream.stop() }
+        let host = testHost(testEndpoint(upstream.url))
+        await host.start()
+        let reply = try await host.complete(chatBody(), timeout: 10)
+        #expect(reply.retryElsewhere && errorCode(reply) == "context_length_exceeded")
+        upstream.answer { _ in HTTPResponse(status: 413, body: Data("too large".utf8)) }
+        #expect(errorCode(try await host.complete(chatBody(), timeout: 10)) == "context_length_exceeded")
+    }
+
+    @Test func otherClientErrorsArePassedOn() async throws {
+        let upstream = try await Upstream.start { _ in Upstream.error(400, "temperature must be at most 2") }
+        defer { upstream.stop() }
+        let host = testHost(testEndpoint(upstream.url))
+        await host.start()
+        let reply = try await host.complete(chatBody(), timeout: 10)
+        #expect(reply.status == 400 && !reply.retryElsewhere)
+        #expect(String(decoding: reply.body, as: UTF8.self).contains("temperature must be at most 2"))
+    }
+
+    @Test func serverErrorsAndTimeoutsAreFailures() async throws {
+        let upstream = try await Upstream.start { _ in Upstream.error(502, "bad gateway") }
+        defer { upstream.stop() }
+        let host = testHost(testEndpoint(upstream.url))
+        await host.start()
+        await #expect(throws: HostError.failed(status: 502, message: "bad gateway")) {
+            try await host.complete(chatBody(), timeout: 10)
+        }
+        upstream.answer { _ in
+            try? await Task.sleep(for: .seconds(5))
+            return Upstream.chat("late")
+        }
+        let started = Date()
+        do {
+            _ = try await host.complete(chatBody(), timeout: 0.5)
+            Issue.record("answered")
+        } catch let error as HostError {
+            guard case .unavailable = error else { Issue.record("not unavailable: \(error)"); return }
+        }
+        #expect(Date().timeIntervalSince(started) < 3)
+        // Neither fails the host: the next request may go.
+        #expect(await host.availability == .available)
+    }
+
+    // MARK: What the model reports
+
+    @Test func reportsAPaidRemoteModelAndNoHardware() async throws {
+        let host = testHost(testEndpoint("http://127.0.0.1:1/v1/chat/completions"))
+        let model = try #require(await host.model)
+        #expect(model.id == "paid/up-model")
+        #expect(model.fingerprint.hasPrefix("remote:"))
+        #expect(model.paid && model.remote)
+        #expect(model.capabilities == [.text, .vision] && model.tags == ["image-description"])
+        #expect(host.hardware == nil)
+        #expect(host.id == "endpoint:paid/up-model")
+    }
+
+    @Test func sendsNothingToSeeWhetherItsUp() async throws {
+        let upstream = try await Upstream.start()
+        defer { upstream.stop() }
+        let host = testHost(testEndpoint(upstream.url))
+        let scheduler = Scheduler()
+        await scheduler.add(host)
+        await host.start()
+        for _ in 0..<3 { await scheduler.refresh() }
+        _ = await host.availability
+        #expect(upstream.requests.isEmpty)
+    }
+
+    // MARK: Slots
+
+    @Test func slotsComeFromTheRateUnlessSet() async throws {
+        #expect(testHost(testEndpoint("http://127.0.0.1:1/x", perMinute: 30)).slots == 5) // 30/min, 10 s
+        #expect(testHost(testEndpoint("http://127.0.0.1:1/x", perMinute: 3)).slots == 1)
+        #expect(testHost(testEndpoint("http://127.0.0.1:1/x", perMinute: 30, slots: 2)).slots == 2)
+    }
+
+    // MARK: Self-check
+
+    /// Answers the text self-check as a working model would.
+    static func reader(_ request: HTTPRequest) -> HTTPResponse {
+        let messages = json(request.body)["messages"] as? [[String: Any]]
+        let content = (messages?.first?["content"] as? [[String: Any]])?.first?["text"] as? String ?? ""
+        return Upstream.chat(content.components(separatedBy: ": ").last ?? "")
+    }
+
+    @Test func checksOnceAndRemembersAgainstItsSettings() async throws {
+        let upstream = try await Upstream.start(Self.reader)
+        defer { upstream.stop() }
+        let checks = EndpointChecks(url: FileManager.default.temporaryDirectory
+            .appending(path: "conflux-checks-\(UUID().uuidString).json"))
+        let endpoint = testEndpoint(upstream.url, models: [EndpointModel(upstreamID: "up-model")])
+        let key = fakeKey()
+        let first = testHost(endpoint, key: key, checks: checks)
+        await first.start()
+        #expect(await first.availability == .available)
+        let checked = upstream.requests.count
+        #expect(checked == 3)
+
+        // Unchanged, as at the next launch: no check.
+        let again = testHost(endpoint, key: key, checks: EndpointChecks(url: checks.url))
+        await again.start()
+        #expect(await again.availability == .available)
+        #expect(upstream.requests.count == checked)
+
+        // A new key is checked again.
+        let rekeyed = testHost(endpoint, key: fakeKey(), checks: checks)
+        await rekeyed.start()
+        #expect(upstream.requests.count == checked * 2)
+
+        // So are new settings, and a model that fails isn't served.
+        upstream.answer { _ in Upstream.chat("I can't read that") }
+        var changed = endpoint
+        changed.models[0].contextTokens = 8192
+        let failing = testHost(changed, key: key, checks: checks)
+        await failing.start()
+        guard case .failed(let why) = await failing.availability else { Issue.record("not failed"); return }
+        #expect(why.hasPrefix("self-check failed"))
+        await #expect(throws: HostError.self) { try await failing.complete(chatBody(), timeout: 5) }
+        let failed = upstream.requests.count
+        let remembered = testHost(changed, key: key, checks: checks)
+        await remembered.start()
+        guard case .failed = await remembered.availability else { Issue.record("not remembered"); return }
+        #expect(upstream.requests.count == failed)
+    }
+}
+
+@Suite struct RequestBudgetTests {
+    var calendar: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+        return calendar
+    }
+
+    @Test func aBurstIsHeldToTheRate() {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        var budget = RequestBudget(perMinute: 6, perDay: 1000, now: start, calendar: calendar)
+        // A minute's worth at once, then one every ten seconds.
+        for _ in 0..<6 { #expect(budget.take(at: start) == .allowed) }
+        #expect(budget.take(at: start) == .rate(until: start.addingTimeInterval(10)))
+        #expect(budget.check(at: start.addingTimeInterval(9.9)) != .allowed)
+        #expect(budget.take(at: start.addingTimeInterval(10)) == .allowed)
+        #expect(budget.take(at: start.addingTimeInterval(10)) != .allowed)
+        // It never holds more than a minute's worth.
+        let later = start.addingTimeInterval(3600)
+        for _ in 0..<6 { #expect(budget.take(at: later) == .allowed) }
+        #expect(budget.take(at: later) != .allowed)
+    }
+
+    @Test func theCapPausesUntilLocalMidnight() throws {
+        let start = try #require(calendar.date(from: DateComponents(year: 2030, month: 12, day: 6, hour: 23)))
+        var budget = RequestBudget(perMinute: 100, perDay: 2, now: start, calendar: calendar)
+        #expect(budget.take(at: start) == .allowed)
+        #expect(budget.take(at: start) == .allowed)
+        let midnight = try #require(calendar.date(from: DateComponents(year: 2030, month: 12, day: 7)))
+        #expect(budget.take(at: start) == .daily(until: midnight))
+        #expect(budget.take(at: midnight.addingTimeInterval(-1)) == .daily(until: midnight))
+        #expect(budget.take(at: midnight) == .allowed)
+        #expect(budget.used == 1)
+    }
+
+    @Test func theCapPausesTheHostUntilTheNextDay() async throws {
+        let upstream = try await Upstream.start()
+        defer { upstream.stop() }
+        let start = try #require(calendar.date(from: DateComponents(year: 2030, month: 12, day: 6, hour: 22)))
+        let clock = TestClock(start)
+        let usage = EndpointUsage(url: FileManager.default.temporaryDirectory
+            .appending(path: "conflux-usage-\(UUID().uuidString).json"))
+        let endpoint = testEndpoint(upstream.url, perDay: 2)
+        let host = testHost(endpoint, clock: clock, calendar: calendar, usage: usage)
+        await host.start()
+        _ = try await host.complete(chatBody(), timeout: 10)
+        _ = try await host.complete(chatBody(), timeout: 10)
+        await #expect(throws: HostError.busy("daily limit reached: 2 requests a day")) {
+            try await host.complete(chatBody(), timeout: 10)
+        }
+        let midnight = try #require(calendar.date(from: DateComponents(year: 2030, month: 12, day: 7)))
+        #expect(await host.availability == .limited(until: midnight, "daily limit reached: 2 requests a day"))
+        #expect(upstream.requests.count == 2)
+
+        // Quitting doesn't reset it.
+        let relaunched = testHost(endpoint, clock: clock, calendar: calendar,
+                                  usage: EndpointUsage(url: usage.url))
+        await relaunched.start()
+        guard case .limited = await relaunched.availability else { Issue.record("cap reset"); return }
+
+        // The scheduler shows it paused, saying why.
+        let scheduler = Scheduler()
+        await scheduler.add(host)
+        let state = await scheduler.snapshot().hosts.first?.state
+        #expect(state == .paused("daily limit reached: 2 requests a day"))
+
+        clock.set(midnight.addingTimeInterval(1))
+        #expect(await host.availability == .available)
+        #expect(try await host.complete(chatBody(), timeout: 10).status == 200)
+    }
+}
+
+@Suite(.serialized) struct PaidSchedulingTests {
+    @Test func answersBusyWithRetryAfterRatherThanWaitingPastTheDeadline() async throws {
+        let upstream = try await Upstream.start()
+        defer { upstream.stop() }
+        let host = testHost(testEndpoint(upstream.url, perMinute: 1))
+        let scheduler = Scheduler()
+        await scheduler.add(host)
+        await host.start()
+        await scheduler.refresh()
+        let gateway = Gateway(scheduler: scheduler, token: nil)
+        func post() async -> HTTPResponse {
+            await gateway.handle(HTTPRequest(method: "POST", path: "/v1/chat/completions",
+                                             headers: [("Conflux-Timeout", "10")], body: chatBody()))
+        }
+        #expect(await post().status == 200)
+        let started = Date()
+        let busy = await post()
+        #expect(busy.status == 429)
+        let retryAfter = try #require(busy.header("Retry-After").flatMap(Int.init))
+        #expect((55...60).contains(retryAfter))
+        #expect(Date().timeIntervalSince(started) < 2, "waited for a request it couldn't make in time")
+        #expect(upstream.requests.count == 1)
+    }
+
+    @Test func waitsForTheNextAllowedRequestWhenItFits() async throws {
+        let upstream = try await Upstream.start()
+        defer { upstream.stop() }
+        let host = testHost(testEndpoint(upstream.url, perMinute: 60))
+        let scheduler = Scheduler()
+        await scheduler.add(host)
+        await host.start()
+        // The minute's requests, used.
+        for _ in 0..<60 { _ = try await host.complete(chatBody(), timeout: 10) }
+        await scheduler.refresh()
+        guard case .limited = await host.availability else { Issue.record("not limited"); return }
+        let started = Date()
+        let outcome = await scheduler.submit(chatBody(), choice: ModelChoice(model: "paid/up-model", preference: nil),
+                                             deadline: Date().addingTimeInterval(10), key: nil)
+        guard case .completed = outcome else { Issue.record("not completed: \(outcome)"); return }
+        let waited = Date().timeIntervalSince(started)
+        #expect(waited < 5)
+        #expect(upstream.requests.count == 61)
+    }
+
+    @Test func anyAndTagsNeverReachAPaidModel() async throws {
+        let upstream = try await Upstream.start()
+        defer { upstream.stop() }
+        let paid = testHost(testEndpoint(upstream.url))
+        let scheduler = Scheduler()
+        await scheduler.add(paid)
+        await paid.start()
+        await scheduler.refresh()
+        let info = try #require(await paid.model)
+        for name in ["any", "any-vision", "any+image-description", "any-unfiltered", "any+context-4k"] {
+            #expect(ModelChoice(model: name, preference: nil).rank(info) == nil, "\(name) accepts a paid model")
+            let outcome = await scheduler.submit(chatBody(model: name), choice: ModelChoice(model: name, preference: nil),
+                                                 deadline: Date().addingTimeInterval(3), key: nil)
+            if case .completed = outcome { Issue.record("\(name) reached the paid model") }
+        }
+        #expect(upstream.requests.isEmpty)
+        // A local model takes them; the paid one only its exact ID.
+        let local = FakeHost(id: "local", capabilities: [.text, .vision])
+        await scheduler.add(local)
+        guard case .completed(_, let model) = await scheduler.submit(
+            chatBody(model: "any"), choice: ModelChoice(model: "any", preference: nil), deadline: nil, key: nil)
+        else { Issue.record("any not answered"); return }
+        #expect(model.id == "model-a")
+        guard case .completed(_, let exact) = await scheduler.submit(
+            chatBody(), choice: ModelChoice(model: "paid/up-model", preference: nil), deadline: nil, key: nil)
+        else { Issue.record("exact ID not answered"); return }
+        #expect(exact.id == "paid/up-model" && exact.fingerprint.hasPrefix("remote:"))
+        #expect(upstream.requests.count == 1)
+    }
+
+    @Test func modelsListsAPaidModelAsPaid() async throws {
+        let paid = testHost(testEndpoint("http://127.0.0.1:1/v1/chat/completions"))
+        let scheduler = Scheduler()
+        await scheduler.add(paid)
+        await paid.start()
+        await scheduler.refresh()
+        let response = await Gateway(scheduler: scheduler, token: nil).models()
+        let data = try #require(json(response.body)["data"] as? [[String: Any]])
+        let entry = try #require(data.first { $0["id"] as? String == "paid/up-model" })
+        let conflux = try #require(entry["conflux"] as? [String: Any])
+        #expect(conflux["paid"] as? Bool == true && conflux["remote"] as? Bool == true)
+        // No alias offers it.
+        #expect(!data.contains { ($0["conflux"] as? [String: Any])?["alias"] as? Bool == true })
+    }
+
+    @Test func noKeyInAnyLogOutput() async throws {
+        let key = fakeKey()
+        // An endpoint that echoes the key it was sent, as some do.
+        let upstream = try await Upstream.start { request in
+            let sent = request.header("Authorization") ?? ""
+            return request.path.hasSuffix("refuse") ? Upstream.error(401, "Incorrect API key provided: \(sent)")
+                : Upstream.error(500, "internal error for \(sent)")
+        }
+        defer { upstream.stop() }
+        let log = EventLog(url: FileManager.default.temporaryDirectory
+            .appending(path: "conflux-events-\(UUID().uuidString)/mesh.log"))
+        var config = SchedulerConfig()
+        config.eventSettle = 0
+        config.eventGap = 0
+        let scheduler = Scheduler(config: config, events: log)
+        let refusing = testHost(testEndpoint(upstream.url.replacingOccurrences(of: "completions", with: "refuse"),
+                                             name: "refusing"), key: key)
+        let failing = testHost(testEndpoint(upstream.url, name: "failing"), key: key)
+        for host in [refusing, failing] {
+            await scheduler.add(host)
+            await host.start()
+        }
+        await scheduler.refresh()
+        var outcomes: [String] = []
+        for id in ["refusing/up-model", "failing/up-model"] {
+            outcomes.append("\(await scheduler.submit(chatBody(model: id), choice: ModelChoice(model: id, preference: nil), deadline: Date().addingTimeInterval(5), key: nil))")
+        }
+        #expect(upstream.requests.contains { $0.header("Authorization") == "Bearer \(key)" })
+        for _ in 0..<3 { await scheduler.refresh() }
+        log.flush()
+        let snapshot = await scheduler.snapshot()
+        let health = try JSONSerialization.data(withJSONObject: Gateway.health(snapshot))
+        var dumped = ""
+        dump(refusing, to: &dumped)
+        let everything = [log.read(), String(decoding: health, as: UTF8.self), "\(snapshot)", outcomes.joined(),
+                          dumped, "\(EndpointKey(key))", String(reflecting: EndpointKey(key))].joined(separator: "\n")
+        #expect(log.read().contains("refused the key"))
+        #expect(!everything.contains(key))
+        #expect(!everything.contains(String(key.suffix(12))))
+    }
+}
+
+@Suite struct EndpointSettingsTests {
+    @Test func presetsFillInWhatsLeftOut() throws {
+        let text = """
+        [
+          {"preset": "bedrock-mantle", "region": "us-west-2", "service_tier": "flex",
+           "requests_per_minute": 10, "requests_per_day": 500, "key_file": "bedrock.key",
+           "models": [{"id": "vendor.vision-model", "capabilities": ["vision"], "tags": ["image-description"]}]},
+          {"preset": "openrouter", "providers": ["SomeProvider"], "requests_per_minute": 5, "requests_per_day": 100,
+           "key_file": "/keys/openrouter.key", "models": [{"id": "vendor/model", "context_tokens": 32768}]},
+          {"name": "proxy", "url": "http://127.0.0.1:4000/v1/chat/completions", "uses_key": false,
+           "requests_per_minute": 60, "requests_per_day": 1000, "models": [{"id": "anything"}]}
+        ]
+        """
+        let folder = FileManager.default.temporaryDirectory.appending(path: "conflux-endpoints-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appending(path: "endpoints.json")
+        try Data(text.utf8).write(to: file)
+        let endpoints = try Endpoint.load(from: file)
+        #expect(Endpoint.problems(endpoints).isEmpty)
+
+        let bedrock = endpoints[0]
+        #expect(bedrock.name == "bedrock")
+        #expect(bedrock.url == "https://bedrock-mantle.us-west-2.api.aws/openai/v1/chat/completions")
+        #expect(bedrock.fields == ["service_tier": .string("flex")])
+        #expect(bedrock.keyFile == folder.appending(path: "bedrock.key").standardizedFileURL.path)
+        #expect(bedrock.models[0].capabilities == [.text, .vision] && bedrock.models[0].contentFilter)
+        #expect(bedrock.models[0].info(endpoint: bedrock.name).id == "bedrock/vendor.vision-model")
+
+        let openRouter = endpoints[1]
+        #expect(openRouter.url == "https://openrouter.ai/api/v1/chat/completions")
+        #expect(openRouter.fields["provider"] == .object([
+            "require_parameters": .bool(true), "order": .array([.string("SomeProvider")]),
+            "allow_fallbacks": .bool(false),
+        ]))
+
+        let proxy = endpoints[2]
+        #expect(proxy.preset == .custom && !proxy.usesKey && proxy.thisMacOnly)
+
+        // As saved beside the app's other settings, it reads back the same.
+        let settings = NodeSettings(endpoints: endpoints)
+        let decoded = try JSONDecoder().decode(NodeSettings.self, from: JSONEncoder().encode(settings))
+        #expect(decoded.endpoints == endpoints)
+        // Settings saved before endpoints still load.
+        #expect(try JSONDecoder().decode(NodeSettings.self, from: Data("{}".utf8)).endpoints.isEmpty)
+    }
+
+    @Test func limitsAreRequired() throws {
+        let missing = Data(#"[{"name": "x", "url": "https://example.invalid/v1", "models": []}]"#.utf8)
+        #expect(throws: DecodingError.self) { try JSONDecoder().decode([Endpoint].self, from: missing) }
+        var endpoint = testEndpoint("https://example.invalid/v1/chat/completions", perMinute: 0)
+        #expect(endpoint.problem != nil)
+        endpoint.requestsPerMinute = 10
+        endpoint.requestsPerDay = 0
+        #expect(endpoint.problem != nil)
+        endpoint.requestsPerDay = 10
+        #expect(endpoint.problem == nil)
+        endpoint.url = "http://example.invalid/v1/chat/completions"
+        #expect(endpoint.problem?.contains("https") == true)
+        endpoint.url = "http://127.0.0.1:4000/v1/chat/completions"
+        #expect(endpoint.problem == nil)
+    }
+
+    @Test func keyFilesMustBeTheUsersAlone() throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: "conflux-key-\(UUID().uuidString)")
+        let key = fakeKey()
+        FileManager.default.createFile(atPath: file.path, contents: Data((key + "\n").utf8),
+                                       attributes: [.posixPermissions: 0o644])
+        #expect(throws: EndpointKeys.Problem.readableByOthers(file.path)) { try EndpointKeys.read(file: file.path) }
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        #expect(try EndpointKeys.read(file: file.path) == EndpointKey(key))
+    }
+}
+#endif
