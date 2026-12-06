@@ -234,7 +234,8 @@ how many requests the gateway can send it now, and its `model` is the model
 it serves. Add up `capacity` over the hosts serving what you ask for:
 
 - for a model by its ID, the hosts whose `model` is that ID;
-- for `any`, every host;
+- for `any`, every host whose model `/v1/models` lists with `answers` set to
+  `any`;
 - for another alias, the hosts whose model `/v1/models` lists with what the
   alias needs: `vision` in its `capabilities`, `content_filter` false, enough
   `context_tokens`, or the tags it names. Leave out models whose `answers`

@@ -217,6 +217,9 @@ public struct DeclineCounts: Sendable, Equatable {
     /// counted as unsupported.
     mutating func record(_ reply: HostReply, seconds: Double) {
         switch Self.code(of: reply.body) {
+        // A backstop refusing a request its gateway didn't mark for it:
+        // the gateway's doing, from before backstops, not the model's.
+        case "backstop_only": return
         case "content_filter": content += 1
         case "context_length_exceeded": length += 1
         default: unsupported += 1
@@ -965,10 +968,15 @@ public actor Scheduler {
 
         let eligible = entries.values.filter { $0.model.map { choice.rank($0) != nil } ?? false }
         // Stop waiting once there'd be no time left to run on even the
-        // fastest eligible host.
-        let quickest = eligible.compactMap { $0.expected(size) }.min() ?? 0
-        let queueUntil = deadline.map { $0.addingTimeInterval(-config.margin - quickest) }
-            ?? Date().addingTimeInterval(config.defaultQueueWait)
+        // fastest host it may go to: those that aren't backstops, unless
+        // backstops may take it too, or they're all it has.
+        let regular = eligible.filter { $0.model.map { choice.place($0, backstops: false) != nil } ?? false }
+        func queueUntil(backstops: Bool) -> Date {
+            let hosts = backstops || regular.isEmpty ? eligible : regular
+            let quickest = hosts.compactMap { $0.expected(size) }.min() ?? 0
+            return deadline.map { $0.addingTimeInterval(-config.margin - quickest) }
+                ?? Date().addingTimeInterval(config.defaultQueueWait)
+        }
         if eligible.isEmpty {
             if seen.values.contains(where: { choice.rank($0) != nil }) {
                 return unavailable(retryAfter: 30, "no host serving an accepted model is running")
@@ -1009,7 +1017,8 @@ public actor Scheduler {
                                           remaining: remaining(), overdue: overdue)
             // Only limited hosts could take it: worth waiting for only if
             // the soonest would still finish it in time.
-            if let retryAfter = limitedWait(choice: choice, size: size, excluding: tried, until: queueUntil,
+            if let retryAfter = limitedWait(choice: choice, size: size, excluding: tried,
+                                            until: queueUntil(backstops: backstop != nil),
                                             backstops: backstop != nil) {
                 busyCount += 1
                 return .busy(retryAfter: retryAfter)
@@ -1017,7 +1026,7 @@ public actor Scheduler {
             // While it waits for the other hosts, a backstop could take it
             // if the wait runs long: it stops waiting while the backstop
             // would still finish it, and looks again.
-            var until = queueUntil
+            var until = queueUntil(backstops: backstop != nil)
             if backstop == nil, !overdue, let deadline,
                let latest = backstopLatest(choice: choice, size: size, tried: tried, deadline: deadline) {
                 until = min(until, latest)
@@ -1033,7 +1042,7 @@ public actor Scheduler {
                     continue
                 }
                 busyCount += 1
-                return .busy(retryAfter: estimateWait(choice))
+                return .busy(retryAfter: estimateWait(choice, backstops: backstop != nil))
             }
             guard let model = entries[lease.host]?.model else {
                 entries[lease.host]?.active[lease.id] = nil
@@ -1109,8 +1118,11 @@ public actor Scheduler {
                 case .failed(let status, let why): "runtime answered \(status): \(why)"
                 case .cancelled: "the request was cancelled"
                 }
-                let others = entries.values.contains { $0.model.map { choice.rank($0) != nil } ?? false
-                    && !tried.contains($0.host.id) && $0.capacity > 0 }
+                // Another host to send it to, not a backstop: a failure
+                // here doesn't let one take it while the hosts it accepts
+                // first could.
+                let others = entries.values.contains { $0.model.map { choice.place($0, backstops: false) != nil }
+                    ?? false && !tried.contains($0.host.id) && $0.capacity > 0 }
                 let outOfTimeNow = remaining().map { $0 <= 0 } ?? false
                 if !others || outOfTimeNow {
                     if case .busy = error {
@@ -1125,6 +1137,9 @@ public actor Scheduler {
                         tried.remove(hostID)
                         continue
                     }
+                    // Every host it accepts first failed it, or can't be
+                    // reached: a backstop may take it, as unavailable.
+                    if !outOfTimeNow, hasBackstop(for: choice, excluding: tried) { continue }
                     return unavailable(retryAfter: 5, message)
                 }
             }
@@ -1219,8 +1234,7 @@ public actor Scheduler {
             return .unavailable(retryAfter: 30, message: "this device isn't serving a model")
         }
         if let refusal = Self.backstopRefusal(model, mark: backstop, body: body) {
-            entries[hostID]?.declined.record(refusal, seconds: 0)
-            declined.record(refusal, seconds: 0)
+            // Not counted as a decline (`DeclineCounts`).
             return .rejected(refusal, model: model)
         }
         var lease: Lease
@@ -1709,7 +1723,8 @@ public actor Scheduler {
     /// deadline never overflows: it waits for the mesh.
     private func backstopReason(choice: ModelChoice, size: RequestSize, tried: Set<String>, declinedBy: [String],
                                 remaining: TimeInterval?, overdue: Bool) -> BackstopReason? {
-        guard !backstops(for: choice, excluding: tried).isEmpty else { return nil }
+        // None serving: nothing to send it to, so nothing changes.
+        guard hasBackstop(for: choice, excluding: tried) else { return nil }
         let others = entries.values.filter { $0.model.map { choice.place($0, backstops: false) != nil } ?? false }
         let left = others.filter { !tried.contains($0.host.id) }
         if left.isEmpty {
@@ -1747,13 +1762,16 @@ public actor Scheduler {
         return deadline.addingTimeInterval(-config.margin - 2 * max(1, expected))
     }
 
-    /// Seconds until a slot is likely to free up for this choice.
-    func estimateWait(_ choice: ModelChoice) -> Int {
-        let hosts = entries.values.filter { $0.model.map { choice.rank($0) != nil } ?? false && $0.capacity > 0 }
+    /// Seconds until a slot is likely to free up for this choice, on the
+    /// hosts it accepts that aren't backstops, unless `backstops` may take
+    /// it too, or they're all it has.
+    func estimateWait(_ choice: ModelChoice, backstops: Bool = false) -> Int {
+        var accepted = entries.values.filter { $0.model.map { choice.place($0, backstops: backstops) != nil } ?? false }
+        if accepted.isEmpty { accepted = entries.values.filter { $0.model.map { choice.rank($0) != nil } ?? false } }
+        let hosts = accepted.filter { $0.capacity > 0 }
         let capacity = hosts.reduce(0) { $0 + $1.capacity }
         // A host allowed no request now frees at the time it said.
-        let limited = entries.values.filter { $0.model.map { choice.rank($0) != nil } ?? false }
-            .compactMap(\.limitedUntil).min().map { max(1, Int($0.timeIntervalSinceNow.rounded(.up))) }
+        let limited = accepted.compactMap(\.limitedUntil).min().map { max(1, Int($0.timeIntervalSinceNow.rounded(.up))) }
         guard capacity > 0 else { return limited ?? 30 }
         if let limited { return min(limited, estimateWait(hosts: hosts, capacity: capacity, choice: choice)) }
         return estimateWait(hosts: hosts, capacity: capacity, choice: choice)

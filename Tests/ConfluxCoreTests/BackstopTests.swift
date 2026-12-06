@@ -143,6 +143,99 @@ import Testing
         #expect(aloneReply.backstop == .unavailable)
     }
 
+    // MARK: Failures, and the waits it reckons with
+
+    /// A runtime error gets one more try on the host that failed it before a
+    /// backstop could take it: it needn't come again.
+    @Test func aRuntimeErrorIsTriedAgainBeforeTheBackstop() async {
+        let small = FakeHost(id: "small", model: "small") { call in
+            if call == 1 { throw HostError.failed(status: 500, message: "boom") }
+            return HostReply(status: 200, body: FakeHost.okBody)
+        }
+        let big = backstop()
+        let scheduler = await Scheduler.with([big, small])
+        guard let (reply, model) = completed(await scheduler.submit(Data(), choice: any, deadline: nil, key: nil))
+        else { return }
+        #expect(model.id == "small")
+        #expect(reply.backstop == nil)
+        #expect(small.callCount == 2)
+        #expect(big.callCount == 0)
+    }
+
+    /// Failed twice, or not reached at all: the hosts it accepts first
+    /// can't take it, so the backstop does.
+    @Test func whenTheOtherHostsFailItTheBackstopTakesItAsUnavailable() async {
+        let failing = FakeHost(id: "failing", model: "small") { _ in
+            throw HostError.failed(status: 500, message: "boom")
+        }
+        let big = backstop()
+        let scheduler = await Scheduler.with([big, failing])
+        guard let (reply, model) = completed(await scheduler.submit(Data(), choice: any, deadline: nil, key: nil))
+        else { return }
+        #expect(model.id == "big")
+        #expect(reply.backstop == .unavailable)
+        #expect(failing.callCount == 2)
+        #expect(big.marks == [.unavailable])
+
+        let unreachable = FakeHost(id: "unreachable", model: "small") { _ in
+            throw HostError.unavailable("no route to host")
+        }
+        let other = backstop("other")
+        let next = await Scheduler.with([other, unreachable])
+        guard let (nextReply, _) = completed(await next.submit(Data(), choice: any, deadline: nil, key: nil))
+        else { return }
+        #expect(nextReply.backstop == .unavailable)
+        #expect(unreachable.callCount == 1)
+    }
+
+    /// The wait a client is told to come back after is for the hosts it
+    /// would wait for, not a backstop's slots it may never be given.
+    @Test func theWaitItEstimatesLeavesBackstopsOut() async {
+        let gate = Gate()
+        let small = FakeHost(id: "small", model: "small", behavior: gate.reply())
+        let big = backstop()
+        let scheduler = await Scheduler.with([big, small])
+        await scheduler.setTypical(20, for: "small")
+        await scheduler.setTypical(1, for: "backstop")
+        let first = Task { await scheduler.submit(Data(), choice: any, deadline: nil, key: nil) }
+        #expect(await eventually { small.callCount == 1 })
+        let second = Task { await scheduler.submit(Data(), choice: any, deadline: nil, key: nil) }
+        #expect(await eventually { await scheduler.snapshot().queued == 1 })
+        // About twenty seconds for the running request, and twenty more for
+        // the one ahead, on small's one slot. Counting the backstop's slot
+        // would halve the second part.
+        #expect(await scheduler.estimateWait(any) >= 39)
+        #expect(await scheduler.estimateWait(any, backstops: true) <= 31)
+        await gate.release()
+        _ = await (first.value, second.value)
+        #expect(big.callCount == 0)
+    }
+
+    /// With no backstop serving, a request with a deadline waits only as
+    /// long as the hosts it may go to could still finish it, not as long as
+    /// a quicker backstop could.
+    @Test func aBackstopNotServingDoesntStretchTheWait() async {
+        let gate = Gate()
+        let small = FakeHost(id: "small", model: "small", behavior: gate.reply())
+        let big = backstop()
+        big.set(.paused("paused by its owner"))
+        let scheduler = await Scheduler.with([big, small])
+        await scheduler.setTypical(6, for: "small")
+        await scheduler.setTypical(0.1, for: "backstop")
+        let first = Task { await scheduler.submit(Data(), choice: any, deadline: nil, key: nil) }
+        #expect(await eventually { small.callCount == 1 })
+        // Eight seconds, less the margin and small's six: it stops waiting
+        // after about one, where the backstop's time would have kept it
+        // nearly seven.
+        let started = ContinuousClock.now
+        let outcome = await scheduler.submit(Data(), choice: any, deadline: Date().addingTimeInterval(8), key: nil)
+        #expect(ContinuousClock.now - started < .seconds(5))
+        if case .busy = outcome {} else { Issue.record("not busy: \(outcome)") }
+        #expect(big.callCount == 0)
+        await gate.release()
+        _ = await first.value
+    }
+
     @Test func aFreeHostThatIsntABackstopAlwaysComesFirst() async {
         let small = FakeHost(id: "small", model: "small")
         let big = backstop()
@@ -257,13 +350,20 @@ import Testing
     /// unmarked: declined, so it goes elsewhere, and nothing ran.
     @Test func theHostDeclinesAnUnmarkedRequestFromAnOldGateway() async {
         let big = backstop(tags: ["writing"])
-        let (service, _) = await service(big)
+        let (service, scheduler) = await service(big)
         for model in ["any", "any+writing"] {
             let response = await complete(service, model: model)
             #expect(response.header(HostProtocol.outcomeHeader) == "unsuitable", "\(model)")
             #expect(response.status == 400)
         }
         #expect(big.callCount == 0)
+        // The old gateway's doing, not the model's: not counted as declines.
+        let snapshot = await scheduler.snapshot()
+        #expect(snapshot.declined.total == 0)
+        #expect(snapshot.hosts.first?.declined.total == 0)
+        var counts = DeclineCounts()
+        counts.record(HostReply(status: 400, body: ChatCompletionResult.error("no", code: "backstop_only")), seconds: 1)
+        #expect(counts == DeclineCounts())
     }
 
     @Test func theHostTakesARequestNamingItsExactIDOrMarked() async {

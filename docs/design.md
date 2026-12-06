@@ -407,6 +407,12 @@ quickest host's expected time for a request this size, must fit in what's
 left of the deadline. A request that waits anyway, because the wait looked
 short, stops waiting while a backstop could still finish it, with twice the
 backstop's expected time to spare, and goes to the backstop if no slot came.
+Those waits, and the `Retry-After` it answers with, count only the hosts
+that aren't backstops, unless a backstop may take the request. A runtime
+error on the only other host still gets its one more try there first; a
+backstop takes the request, as `unavailable`, only when that fails too, or
+the host can't be reached. A backstop's refusal of a request from an older
+gateway isn't counted as a decline in `/health`.
 What limits a
 paid backstop is its rate, in requests per minute, and its daily cap on
 requests, both of which its owner must set. conflux still ranks no models:
