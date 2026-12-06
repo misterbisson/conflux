@@ -56,15 +56,24 @@ import Testing
         let running = Task { await scheduler.submit(Data(), choice: ModelChoice(model: "model-a", preference: nil),
                                                     deadline: nil, key: nil) }
         #expect(await eventually { await scheduler.snapshot().hosts.first?.active == 1 })
-        // One slot of two busy from here on: utilization climbs towards half,
-        // however long the moment before took on a slow machine, and never
-        // passes it.
-        func current(_ id: String) async -> HostSnapshot? { await scheduler.snapshot().hosts.first { $0.id == id } }
-        #expect(await eventually { (await current("h")?.utilization ?? 0) > 0.4 })
+        // One slot of two busy from here on: every slot-second offered from
+        // now on is half busy, however long the moment before took on a slow
+        // machine.
+        func current(_ id: String) async throws -> HostSnapshot {
+            try #require(await scheduler.snapshot().hosts.first { $0.id == id })
+        }
+        let before = try await current("h")
+        #expect(await eventually { (try? await current("h").slotSeconds) ?? 0 > before.slotSeconds + 0.2 })
+        let after = try await current("h")
+        let offered = after.slotSeconds - before.slotSeconds
+        let busied = after.busySlotSeconds - before.busySlotSeconds
+        #expect(abs(busied / offered - 0.5) < 1e-6, "busy \(busied) of \(offered) slot-seconds")
+        // So utilization climbs towards half, and never passes it.
+        #expect(try #require(after.utilization) > (before.utilization ?? 0))
         let snapshot = await scheduler.snapshot()
         let hosts = Dictionary(uniqueKeysWithValues: snapshot.hosts.map { ($0.id, $0) })
         let busy = try #require(hosts["h"]?.utilization)
-        #expect(busy > 0.4 && busy <= 0.5 + 1e-9, "utilization \(busy)")
+        #expect(busy > 0 && busy <= 0.5 + 1e-9, "utilization \(busy)")
         #expect(hosts["idle"]?.utilization == 0)
         // The mesh's: one slot busy of three, at most.
         let mesh = try #require(snapshot.utilization)
