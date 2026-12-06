@@ -71,6 +71,18 @@ final class TestClock: @unchecked Sendable {
     func set(_ date: Date) { lock.withLock { current = date } }
 }
 
+/// A clock held at one time until released, then the real one: a budget
+/// drained while it's held is drained at that instant, however long the
+/// machine running the test takes, and refills in real time after, as the
+/// scheduler waits in real time.
+final class HeldClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var held: Date?
+    init(holding date: Date) { held = date }
+    var now: Date { lock.withLock { held ?? Date() } }
+    func release() { lock.withLock { held = nil } }
+}
+
 /// A key made up for the test: never a real one.
 func fakeKey() -> String { "conflux-test-key-\(UUID().uuidString)" }
 
@@ -306,7 +318,8 @@ func errorCode(_ reply: HostReply) -> String? { (json(reply.body)["error"] as? [
         } catch let error as HostError {
             guard case .unavailable = error else { Issue.record("not unavailable: \(error)"); return }
         }
-        #expect(Date().timeIntervalSince(started) < 3)
+        // Well before the answer, five seconds off, however slow the runner.
+        #expect(Date().timeIntervalSince(started) < 4.5)
         // Neither fails the host: the next request may go.
         #expect(await host.availability == .available)
     }
@@ -469,7 +482,12 @@ func errorCode(_ reply: HostReply) -> String? { (json(reply.body)["error"] as? [
     @Test func answersBusyWithRetryAfterRatherThanWaitingPastTheDeadline() async throws {
         let upstream = try await Upstream.start()
         defer { upstream.stop() }
-        let host = testHost(testEndpoint(upstream.url, perMinute: 1))
+        // Held, so the bucket doesn't refill while the test runs, however
+        // slowly: the next request is allowed a minute from when it began.
+        let clock = HeldClock(holding: Date())
+        let endpoint = testEndpoint(upstream.url, perMinute: 1)
+        let host = EndpointHost(endpoint: endpoint, model: endpoint.models[0], key: EndpointKey(fakeKey()),
+                                limits: EndpointLimits(endpoint: endpoint, clock: { clock.now }), checks: nil)
         let scheduler = Scheduler()
         await scheduler.add(host)
         await host.start()
@@ -485,28 +503,37 @@ func errorCode(_ reply: HostReply) -> String? { (json(reply.body)["error"] as? [
         #expect(busy.status == 429)
         let retryAfter = try #require(busy.header("Retry-After").flatMap(Int.init))
         #expect((55...60).contains(retryAfter))
-        #expect(Date().timeIntervalSince(started) < 2, "waited for a request it couldn't make in time")
+        // Not at the end of the queue, nine seconds off: at once.
+        #expect(Date().timeIntervalSince(started) < 5, "waited for a request it couldn't make in time")
         #expect(upstream.requests.count == 1)
     }
 
     @Test func waitsForTheNextAllowedRequestWhenItFits() async throws {
         let upstream = try await Upstream.start()
         defer { upstream.stop() }
-        let host = testHost(testEndpoint(upstream.url, perMinute: 60))
+        // Held a second ahead, so the next request is allowed two seconds
+        // from now in real time, well inside the deadline.
+        let drained = Date().addingTimeInterval(1)
+        let clock = HeldClock(holding: drained)
+        let endpoint = testEndpoint(upstream.url, perMinute: 60)
+        let host = EndpointHost(endpoint: endpoint, model: endpoint.models[0], key: EndpointKey(fakeKey()),
+                                limits: EndpointLimits(endpoint: endpoint, clock: { clock.now }), checks: nil)
         let scheduler = Scheduler()
         await scheduler.add(host)
         await host.start()
-        // The minute's requests, used.
-        for _ in 0..<60 { _ = try await host.complete(chatBody(), timeout: 10) }
+        // The minute's requests, used at one instant, without sending any.
+        for _ in 0..<60 { #expect(host.limits.take() == nil) }
+        let next = drained.addingTimeInterval(1)
+        #expect(await host.availability == .limited(until: next, "rate limit: 60 requests a minute"))
         await scheduler.refresh()
-        guard case .limited = await host.availability else { Issue.record("not limited"); return }
-        let started = Date()
+        clock.release()
+
         let outcome = await scheduler.submit(chatBody(), choice: ModelChoice(model: "paid/up-model", preference: nil),
                                              deadline: Date().addingTimeInterval(10), key: nil)
         guard case .completed = outcome else { Issue.record("not completed: \(outcome)"); return }
-        let waited = Date().timeIntervalSince(started)
-        #expect(waited < 5)
-        #expect(upstream.requests.count == 61)
+        // It waited for the next allowed request, not a moment less.
+        #expect(Date() >= next)
+        #expect(upstream.requests.count == 1)
     }
 
     @Test func anyAndTagsNeverReachAPaidModel() async throws {
