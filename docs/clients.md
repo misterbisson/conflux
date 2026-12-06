@@ -19,7 +19,7 @@ The gateway serves a subset of the OpenAI API on loopback, at
 | Endpoint | Purpose |
 |---|---|
 | `GET /health` | Whether the gateway is up. 200 even when no host is available. With the token, also the mesh's and each host's throughput, failures and idle time; `utilization`, busy slot-seconds over offered ones in the last ten minutes, 0 to 1; the mesh's `wait_seconds`, how long requests waited for a slot, and each host's `request_seconds`, how long they took, each as `p50`, `p95` and `count` over the last ten minutes; `declined`, for the mesh and each host, the requests a model refused that another might take, as `content`, `length` and `unsupported` counts and the `seconds` they took, and the mesh's `rerouted`, how many of those another host then answered; each host's `rejoined`, the times it left and came back, keeping its counts; each host's `last_failure`, once a request has failed on it: the `reason`, `at` (ISO 8601, UTC) and `seconds_ago`; each host's `hardware`: `chip`, `performance_cores`, `efficiency_cores`, `gpu_cores`, `memory_bytes` and `model_identifier`, whichever it reported ([design.md](design.md#monitoring)); and each host's `pace`, once it has completed a request with timings: `seconds_per_1k_prompt_tokens`, `seconds_per_1k_written_tokens`, `tokens_per_image`, `template_tokens`, `written_tokens` and `overhead_seconds`, whichever are known ([design.md](design.md#deadlines)). Nothing that identifies a device |
-| `GET /v1/models` | Every model currently served in the mesh, plus aliases. Each model's `conflux` object has its `capabilities`, `max_image_dimension`, `context_tokens` per slot, `content_filter`, true when the model declines some content, its `tags`, and `only_when_asked` ([Ask for what the work needs](#ask-for-what-the-work-needs)) |
+| `GET /v1/models` | Every model currently served in the mesh, plus aliases. Each model's `conflux` object has its `capabilities`, `max_image_dimension`, `context_tokens` per slot, `content_filter`, true when the model declines some content, its `tags`, and `only_when_asked` ([Ask for what the work needs](#ask-for-what-the-work-needs)), and, once paid endpoints are built, `paid` ([Paid models](#paid-models)) |
 | `POST /v1/chat/completions` | One request, including image input |
 
 Requests and responses follow the OpenAI schema, including `response_format`
@@ -292,7 +292,9 @@ Conflux-Models: model-a, model-b, model-c
 ```
 
 The gateway takes the first model in the list that has a free slot. conflux
-never ranks models itself. Whatever ran is in the response.
+never ranks models itself. Whatever ran is in the response. A paid model,
+from an API the mesh's owner pays for, answers as its owner set it, a
+backstop by default ([Paid models](#paid-models)).
 
 Some models refuse requests that others take. Apple's on-device model
 declines some content, and takes only short requests. When a model refuses
@@ -411,6 +413,45 @@ take ([Send a deadline](#send-a-deadline)).
   and what all of them guarantee: the smallest context, whether every one
   reads images, and whether any may cost money or run off the owner's
   devices.
+
+### Paid models
+
+> **Status: planned** ([design.md](design.md#paid-endpoints)). Nothing here
+> is built yet, and the header names may change.
+
+The mesh's owner can add a paid, OpenAI-compatible API, such as Amazon
+Bedrock or OpenRouter, and decides how each of its models answers, as for
+any model ([What `any` will promise](#what-any-will-promise)). By default a
+paid model is a backstop: a request your terms reach goes to it only when
+no other model they accept can take it in time. Naming its exact ID reaches
+it directly. The owner also sets how many requests a minute, and a day, each
+endpoint takes.
+
+**A paid model sends the request off the owner's devices**, to the service
+the owner chose, and it costs money. Ask for `any+local` when either
+matters. `/v1/models` marks paid models `paid: true`, their IDs start with
+the endpoint's name, such as `bedrock/` or `openrouter/`, and each group
+says whether it holds one.
+
+**What comes back:**
+
+- `model` names the paid model, and `system_fingerprint` starts `remote:`.
+  It's what the provider says, which conflux can't check, so record it as
+  that.
+- `Conflux-Backstop` says why the request went to a backstop: `declined`,
+  `deadline` or `unavailable`.
+- `Conflux-Declined` names the models that declined first, as for any
+  answer.
+- When a paid model refuses too, the `400` names it, like any refusal.
+- When an endpoint has used its requests for the minute, or for the day,
+  and nothing else can answer in time, the response is `429` with
+  `Retry-After`, as for a busy mesh.
+
+**A refusal written as an answer doesn't go to a backstop.** A model that
+answers "I can't help with that", or "no" to everything, in an ordinary
+response, has answered as far as the gateway can tell. If your client can
+recognise a refusal in an answer, send the request again with the paid
+model's exact ID.
 
 ### Ask for a schema
 
