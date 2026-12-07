@@ -131,7 +131,7 @@ func errorCode(_ reply: HostReply) -> String? { (json(reply.body)["error"] as? [
         let host = testHost(endpoint, key: key)
         await host.start()
         let reply = try await host.complete(chatBody(extra: [
-            "service_tier": "flex", "provider": ["order": ["A"]], "temperature": 0.5,
+            "service_tier": "flex", "provider": ["order": ["A"], "require_parameters": false], "temperature": 0.5,
         ]), timeout: 10)
         #expect(reply.status == 200)
 
@@ -140,8 +140,8 @@ func errorCode(_ reply: HostReply) -> String? { (json(reply.body)["error"] as? [
         #expect(sent.header("Authorization") == "Bearer \(key)")
         let body = json(sent.body)
         #expect(body["model"] as? String == "up-model")
-        // The request's own fields are kept, and the endpoint's added.
-        #expect(body["service_tier"] as? String == "flex")
+        // The owner's fields win, and the request's others are kept.
+        #expect(body["service_tier"] as? String == "default")
         #expect(body["added"] as? Int == 1)
         #expect(body["temperature"] as? Double == 0.5)
         let provider = try #require(body["provider"] as? [String: Any])
@@ -209,6 +209,51 @@ func errorCode(_ reply: HostReply) -> String? { (json(reply.body)["error"] as? [
         await host.start()
         let reply = try await host.complete(chatBody(), timeout: 10)
         #expect(reply.retryElsewhere && errorCode(reply) == "content_filter")
+    }
+
+    @Test func aRequestForSeveralChoicesCountsAsThatMany() async throws {
+        let upstream = try await Upstream.start()
+        defer { upstream.stop() }
+        let clock = TestClock(Date())
+        let host = testHost(testEndpoint(upstream.url, perMinute: 3, perDay: 5), clock: clock)
+        await host.start()
+        #expect(try await host.complete(chatBody(extra: ["n": 2]), timeout: 10).status == 200)
+        #expect(host.limits.usedToday == 2)
+        // One request is left this minute, not the two it asks for.
+        await #expect(throws: HostError.busy("rate limit: 3 requests a minute")) {
+            try await host.complete(chatBody(extra: ["n": 2]), timeout: 10)
+        }
+        #expect(host.limits.usedToday == 2)
+        #expect(try await host.complete(chatBody(), timeout: 10).status == 200)
+        // Two of the day's five are left, not the three it asks for.
+        clock.advance(60)
+        await #expect(throws: HostError.self) {
+            try await host.complete(chatBody(extra: ["n": 3]), timeout: 10)
+        }
+        #expect(host.limits.usedToday == 3)
+        #expect(upstream.requests.count == 2)
+    }
+
+    @Test func moreChoicesThanTheLimitsAllowAreRefused() async throws {
+        let upstream = try await Upstream.start()
+        defer { upstream.stop() }
+        let host = testHost(testEndpoint(upstream.url, perMinute: 3), clock: TestClock(Date()))
+        await host.start()
+        let reply = try await host.complete(chatBody(extra: ["n": 4]), timeout: 10)
+        #expect(reply.status == 400 && reply.retryElsewhere)
+        #expect(errorCode(reply) == "too_many_choices")
+        #expect(host.limits.usedToday == 0)
+        #expect(upstream.requests.isEmpty)
+    }
+
+    @Test func theOwnersChoicesCountAndNotTheRequests() async throws {
+        let upstream = try await Upstream.start()
+        defer { upstream.stop() }
+        let host = testHost(testEndpoint(upstream.url, fields: ["n": .number(1)]), clock: TestClock(Date()))
+        await host.start()
+        #expect(try await host.complete(chatBody(extra: ["n": 3]), timeout: 10).status == 200)
+        #expect(json(try #require(upstream.requests.first).body)["n"] as? Int == 1)
+        #expect(host.limits.usedToday == 1)
     }
 
     @Test func busyBacksOffUntilRetryAfter() async throws {
@@ -427,6 +472,21 @@ func errorCode(_ reply: HostReply) -> String? { (json(reply.body)["error"] as? [
         let later = start.addingTimeInterval(3600)
         for _ in 0..<6 { #expect(budget.take(at: later) == .allowed) }
         #expect(budget.take(at: later) != .allowed)
+    }
+
+    @Test func severalRequestsAtOnceTakeAsMany() {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        var budget = RequestBudget(perMinute: 6, perDay: 8, now: start, calendar: calendar)
+        #expect(budget.take(4, at: start) == .allowed)
+        // Two left: three wait until the bucket holds three, ten seconds on.
+        #expect(budget.take(3, at: start) == .rate(until: start.addingTimeInterval(10)))
+        #expect(budget.take(3, at: start.addingTimeInterval(10)) == .allowed)
+        #expect(budget.used == 7)
+        // One left today: two wait for tomorrow.
+        guard case .daily = budget.take(2, at: start.addingTimeInterval(120)) else {
+            Issue.record("not held to the day"); return
+        }
+        #expect(budget.take(at: start.addingTimeInterval(120)) == .allowed)
     }
 
     @Test func theCapPausesUntilLocalMidnight() throws {

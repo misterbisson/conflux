@@ -265,8 +265,9 @@ Endpoint** and a preset:
 Then paste the key, set **Requests a minute** and **Requests a day**, both
 required, and enable each model you want reached, with its ID upstream,
 whether it reads images, its context and tags. The fields added to every
-request can be edited as JSON; a request's own fields are kept, and `model`
-becomes the model's ID upstream. Each model is served as
+request can be edited as JSON. They win over a request's own, so a request
+can't change the tier or provider settings you chose, and `model` becomes the
+model's ID upstream. A request for `n` choices counts as `n` requests. Each model is served as
 `<endpoint name>/<ID upstream>`, and its row shows how it stands. The key is
 kept in the keychain, this Mac only, and readable while the Mac is locked,
 so the gateway can use it then. It's never shown again, logged, in

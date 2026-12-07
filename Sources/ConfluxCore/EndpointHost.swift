@@ -187,31 +187,36 @@ public final class EndpointHost: InferenceHost, @unchecked Sendable {
         guard current == .available else {
             throw HostError.unavailable(Self.why(current) ?? "the endpoint isn't ready")
         }
-        if let limited = limits.take() {
-            changed()
-            throw HostError.busy(limited.reason)
-        }
-        // That may have been its last request for now.
-        if limits.limited != nil { changed() }
         let request: URLRequest, object: [String: Any]
         do {
             (request, object) = try rewrite(body)
         } catch {
             return HostReply(status: 400, body: ChatCompletionResult.error("the body must be a JSON object"))
         }
+        // Each of `n` choices is billed as a completion, so each counts.
+        let count = Self.choices(object)
+        if let refusal = limits.refusal(count) {
+            return decline("\(info.id) \(refusal)", code: "too_many_choices")
+        }
+        if let limited = limits.take(count) {
+            changed()
+            throw HostError.busy(limited.reason)
+        }
+        // That may have been its last request for now.
+        if limits.limited != nil { changed() }
         let started = Date()
         let answer = try await send(request, timeout: timeout)
         return try interpret(answer, asked: object, seconds: Date().timeIntervalSince(started))
     }
 
     /// The request as the endpoint takes it: `model` replaced with the
-    /// model's ID upstream, the endpoint's fields merged in under the
+    /// model's ID upstream, the endpoint's fields merged in over the
     /// request's own, and the key, if there is one, as a bearer token.
     func rewrite(_ body: Data) throws -> (URLRequest, [String: Any]) {
         guard var object = try JSONSerialization.jsonObject(with: body) as? [String: Any],
               let url = URL(string: endpoint.url) else { throw HostError.unavailable("not a JSON object") }
         let fields = endpoint.fields.mapValues(\.foundation)
-        object = Self.merge(object, under: fields)
+        object = Self.merge(object, over: fields)
         object["model"] = settings.upstreamID
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -221,21 +226,27 @@ public final class EndpointHost: InferenceHost, @unchecked Sendable {
         return (request, object)
     }
 
-    /// The request's fields, with the endpoint's added where the request
-    /// has none. Where both are objects, they merge the same way, so a
-    /// request's own `provider` keeps OpenRouter's `require_parameters`.
-    static func merge(_ request: [String: Any], under fields: [String: Any]) -> [String: Any] {
+    /// The request's fields, with the endpoint's in place of any the request
+    /// also sets: the owner chooses what the endpoint costs, so a request
+    /// can't change its `service_tier`, or OpenRouter's `provider` settings.
+    /// Where both are objects, they merge the same way, so a request's own
+    /// `provider` keeps the keys the owner didn't set.
+    static func merge(_ request: [String: Any], over fields: [String: Any]) -> [String: Any] {
         var merged = request
         for (name, value) in fields {
-            if let own = merged[name] {
-                if let own = own as? [String: Any], let value = value as? [String: Any] {
-                    merged[name] = merge(own, under: value)
-                }
+            if let own = merged[name] as? [String: Any], let value = value as? [String: Any] {
+                merged[name] = merge(own, over: value)
             } else {
                 merged[name] = value
             }
         }
         return merged
+    }
+
+    /// How many choices a request asks for, at least one.
+    static func choices(_ object: [String: Any]) -> Int {
+        guard let n = (object["n"] as? NSNumber)?.doubleValue, n.isFinite else { return 1 }
+        return Int(min(max(n.rounded(.up), 1), 1_000_000))
     }
 
     struct Answer: Sendable {
