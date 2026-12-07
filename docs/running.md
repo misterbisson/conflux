@@ -304,6 +304,27 @@ A refused key fails its models until you change the key. Slots, how many
 requests each model runs at once, are worked out from the rate and the
 model's typical time unless you set them.
 
+Each endpoint's day is shown under its name, and in `/health` with the
+token, as `spend` on each of its models' hosts: the rate and the cap, the
+requests used since local midnight, the tokens its answers said they read
+and wrote, and the requests billed at each service tier the provider named,
+such as Bedrock's `flex`. Tokens and tiers are the provider's own word,
+from each answer's `usage` and `service_tier`, and are kept with the
+day's count when conflux quits. An answer that names no tokens is counted
+in `without_usage`, so tokens that fall short say why. The self-check's
+requests count too. Tokens undercount a model that reasons before it
+answers, whose reasoning is billed but not returned. Dollars aren't shown:
+they need prices, which Bedrock doesn't send.
+
+```json
+"spend": {
+  "endpoint": "bedrock", "requests_per_minute": 10, "requests_per_day": 500,
+  "today": {"since": "2026-12-07T00:00:00-08:00", "requests": 42,
+            "prompt_tokens": 61230, "completion_tokens": 3105,
+            "service_tiers": {"flex": 42}, "without_usage": 0}
+}
+```
+
 With `conflux serve`, which has no keychain, list endpoints in a JSON file
 and pass `--endpoints <file>`. Each key goes in a file only you can read,
 named by `key_file`, relative to the endpoints file or absolute:

@@ -30,6 +30,11 @@ struct EndpointsSection: View {
                         Spacer()
                         Button("Edit") { editing = Draft(endpoint: endpoint, isNew: false) }
                     }
+                    // The endpoint's day, which each of its models' hosts shares.
+                    if let spend = endpoint.models.lazy.compactMap({ model.endpointHost(endpoint, $0)?.spend }).first {
+                        Text(Counts.describe(spend)).font(.caption).foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
                     ForEach(endpoint.models) { enabled in
                         HStack(alignment: .firstTextBaseline) {
                             Text("\(endpoint.name)/\(enabled.upstreamID)").font(.caption.monospaced())

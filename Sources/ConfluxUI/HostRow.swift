@@ -75,6 +75,20 @@ public enum Counts {
         return "\(now) · waited \(seconds(wait.p50)) median, \(seconds(wait.p95)) p95"
     }
 
+    /// A paid endpoint's day: requests against the cap, tokens read and
+    /// written, and the requests billed at each tier the provider named.
+    public static func describe(_ spend: HostSpend) -> String {
+        let today = spend.today
+        var parts = ["\(today.requests.formatted()) of \(spend.perDay.formatted()) requests today",
+                     "\(today.promptTokens.formatted()) tokens read, \(today.completionTokens.formatted()) written"]
+        if !today.tiers.isEmpty {
+            parts.append(today.tiers.sorted { $0.key < $1.key }.map { "\($0.value.formatted()) \($0.key)" }
+                .joined(separator: ", "))
+        }
+        if today.unreported > 0 { parts.append("\(today.unreported.formatted()) without token counts") }
+        return parts.joined(separator: " · ")
+    }
+
     /// Declines by reason, and the slot time they took.
     public static func describe(_ declined: DeclineCounts) -> String {
         let reasons = [(declined.content, "content"), (declined.length, "too long"),

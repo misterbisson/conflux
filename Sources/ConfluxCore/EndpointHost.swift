@@ -80,6 +80,13 @@ public final class EndpointHost: InferenceHost, @unchecked Sendable {
     /// Runs on no hardware of the owner's.
     public var hardware: HardwareInfo? { nil }
 
+    /// Its endpoint's limits and today's spend, shared by the endpoint's
+    /// models.
+    public var spend: HostSpend? {
+        let rate = limits.rate
+        return HostSpend(endpoint: endpoint.name, perMinute: rate.perMinute, perDay: rate.perDay, today: limits.today)
+    }
+
     public func observe(_ changed: @escaping @Sendable () -> Void) {
         lock.withLock { observers.append(changed) }
     }
@@ -156,6 +163,7 @@ public final class EndpointHost: InferenceHost, @unchecked Sendable {
             do {
                 let (request, _) = try self.rewrite(body)
                 let answer = try await self.send(request, timeout: 120)
+                self.bill(answer, count: 1)
                 switch answer.status {
                 case 200..<300:
                     return HostReply(status: answer.status, body: answer.body)
@@ -206,7 +214,18 @@ public final class EndpointHost: InferenceHost, @unchecked Sendable {
         if limits.limited != nil { changed() }
         let started = Date()
         let answer = try await send(request, timeout: timeout)
+        bill(answer, count: count)
         return try interpret(answer, asked: object, seconds: Date().timeIntervalSince(started))
+    }
+
+    /// Adds what an answer says it billed to the endpoint's day, whatever
+    /// conflux makes of the answer: a success, and any other answer that
+    /// reports tokens, since the provider bills it.
+    private func bill(_ answer: Answer, count: Int) {
+        let billed = Billed(answer: answer.body)
+        let reported = billed.promptTokens != nil || billed.completionTokens != nil
+        guard (200..<300).contains(answer.status) || reported else { return }
+        limits.bill(billed, count: count)
     }
 
     /// The request as the endpoint takes it: `model` replaced with the

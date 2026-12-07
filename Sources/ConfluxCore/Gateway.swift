@@ -149,6 +149,7 @@ public final class Gateway: Sendable {
             if let request = host.requestSeconds { entry["request_seconds"] = percentiles(request) }
             if let utilization = host.utilization { entry["utilization"] = fraction(utilization) }
             if let hardware = host.hardware.map(Gateway.hardware), !hardware.isEmpty { entry["hardware"] = hardware }
+            if let spend = host.spend { entry["spend"] = Gateway.spend(spend) }
             if let failure = host.lastFailure {
                 entry["last_failure"] = ["reason": failure.reason,
                                          "at": failure.at.formatted(.iso8601),
@@ -183,6 +184,28 @@ public final class Gateway: Sendable {
         if let w = pace.written { entry["written_tokens"] = w.rounded() }
         if let o = pace.overhead { entry["overhead_seconds"] = rounded(o) }
         return entry.isEmpty ? nil : entry
+    }
+
+    /// A paid host's limits and its endpoint's day, for `/health`: shared by
+    /// the endpoint's models, so each shows the same.
+    static func spend(_ spend: HostSpend, timeZone: TimeZone = .current) -> [String: Any] {
+        let today = spend.today
+        let formatter = ISO8601DateFormatter()
+        formatter.timeZone = timeZone
+        return [
+            "endpoint": spend.endpoint,
+            "requests_per_minute": spend.perMinute,
+            "requests_per_day": spend.perDay,
+            "today": [
+                // Local midnight, with its offset.
+                "since": formatter.string(from: today.day),
+                "requests": today.requests,
+                "prompt_tokens": today.promptTokens,
+                "completion_tokens": today.completionTokens,
+                "service_tiers": today.tiers,
+                "without_usage": today.unreported,
+            ] as [String: Any],
+        ]
     }
 
     /// A host's hardware for `/health`: only the fields it reported.
