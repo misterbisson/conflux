@@ -24,7 +24,7 @@ enum ServeCommand {
       --ctx-per-slot N        context per slot (default 4096)
 
       For a model conflux knows, these and --image-min-tokens, --tags and
-      --only-when-asked default to what it suggests, which it prints.
+      --answers default to what it suggests, which it prints.
 
       --max-image-dimension N longest image side clients should send (default 1024)
       --image-min-tokens N    fewest tokens per image (Qwen-VL models want 1024)
@@ -32,8 +32,12 @@ enum ServeCommand {
                               separated: image-description, image-critique,
                               editorial, writing, reasoning, code, tools, or
                               tags of your own
-      --only-when-asked       answer only requests that name the model or one
-                              of its tags, not any, any-vision or the like
+      --answers WHEN          when the model answers a request that doesn't
+                              name it: any request it meets (any), only
+                              requests that name one of its tags (asked), or
+                              only when no other model the request accepts
+                              can take it (backstop)
+      --only-when-asked       the same as --answers asked
       --port N                gateway port (default 8090)
       --no-token              let clients connect without the bearer token
       --skip-self-check       report Ready without checking the model reads input
@@ -74,7 +78,7 @@ enum ServeCommand {
         var index = 0
         let valued: Set<String> = ["--model", "--mmproj", "--slots", "--ctx-per-slot", "--max-image-dimension",
                                    "--port", "--llama-server", "--image-min-tokens", "--runtime", "--identity",
-                                   "--apple-slots", "--tags", "--apple-tags", "--endpoints"]
+                                   "--apple-slots", "--tags", "--apple-tags", "--endpoints", "--answers"]
         while index < args.count {
             let arg = args[index]
             if arg == "--" {
@@ -107,8 +111,19 @@ enum ServeCommand {
         }
         if values["--apple-slots"] != nil && !apple { throw UsageError("--apple-slots needs --apple-model") }
         if values["--apple-tags"] != nil && !apple { throw UsageError("--apple-tags needs --apple-model") }
-        if (values["--tags"] != nil || flags.contains("--only-when-asked")) && model == nil {
-            throw UsageError("--tags and --only-when-asked need --model")
+        let answers: Answers?
+        switch (values["--answers"], flags.contains("--only-when-asked")) {
+        case (nil, false): answers = nil
+        case (nil, true): answers = .asked
+        case (let name?, let asked):
+            guard let named = Answers(rawValue: name) else {
+                throw UsageError("--answers takes any, asked or backstop")
+            }
+            if asked && named != .asked { throw UsageError("--only-when-asked is --answers asked") }
+            answers = named
+        }
+        if (values["--tags"] != nil || answers != nil) && model == nil {
+            throw UsageError("--tags and --answers need --model")
         }
         func tags(_ flag: String) throws -> [String]? {
             guard let text = values[flag] else { return nil }
@@ -154,9 +169,9 @@ enum ServeCommand {
             host = config
         }
         var labels: [String: ModelLabels] = [:]
-        if let host, values["--tags"] != nil || flags.contains("--only-when-asked") {
+        if let host, values["--tags"] != nil || answers != nil {
             labels[host.modelID] = ModelLabels(tags: try tags("--tags") ?? known?.labels.tags ?? [],
-                                               onlyWhenAsked: flags.contains("--only-when-asked"))
+                                               answers: answers ?? known?.labels.answers ?? .any)
         }
         if let tags = try tags("--apple-tags") { labels[AppleModelHost.alias] = ModelLabels(tags: tags) }
         let settings = NodeSettings(host: host, port: UInt16(port), requireToken: !flags.contains("--no-token"),
@@ -231,7 +246,7 @@ enum ServeCommand {
             say("\(known.name): conflux suggests \(known.summary); serving with "
                 + "\(config.contextPerSlot.formatted()) tokens per slot, \(config.slots) slot\(config.slots == 1 ? "" : "s"), "
                 + (labels.tags.isEmpty ? "no tags" : "tagged \(labels.tags.joined(separator: ", "))")
-                + (labels.onlyWhenAsked ? ", only when asked for" : ""))
+                + (labels.answers == .any ? "" : ", answering \(labels.answers.summary)"))
         }
         say(settings.requireToken ? "token: conflux token (stored at \(TokenStore.defaultURL.path))"
             : "no token required: any process on this Mac can use the gateway")

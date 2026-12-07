@@ -19,7 +19,7 @@ The gateway serves a subset of the OpenAI API on loopback, at
 | Endpoint | Purpose |
 |---|---|
 | `GET /health` | Whether the gateway is up. 200 even when no host is available. With the token, also the mesh's and each host's throughput, failures and idle time; `utilization`, busy slot-seconds over offered ones in the last ten minutes, 0 to 1; the mesh's `wait_seconds`, how long requests waited for a slot, and each host's `request_seconds`, how long they took, each as `p50`, `p95` and `count` over the last ten minutes; `declined`, for the mesh and each host, the requests a model refused that another might take, as `content`, `length` and `unsupported` counts and the `seconds` they took, and the mesh's `rerouted`, how many of those another host then answered; each host's `rejoined`, the times it left and came back, keeping its counts; each host's `last_failure`, once a request has failed on it: the `reason`, `at` (ISO 8601, UTC) and `seconds_ago`; each host's `hardware`: `chip`, `performance_cores`, `efficiency_cores`, `gpu_cores`, `memory_bytes` and `model_identifier`, whichever it reported ([design.md](design.md#monitoring)); and each host's `pace`, once it has completed a request with timings: `seconds_per_1k_prompt_tokens`, `seconds_per_1k_written_tokens`, `tokens_per_image`, `template_tokens`, `written_tokens` and `overhead_seconds`, whichever are known ([design.md](design.md#deadlines)). Nothing that identifies a device |
-| `GET /v1/models` | Every model currently served in the mesh, plus aliases. Each model's `conflux` object has its `capabilities`, `max_image_dimension`, `context_tokens` per slot, `content_filter`, true when the model declines some content, its `tags`, and `only_when_asked` ([Ask for what the work needs](#ask-for-what-the-work-needs)), `paid`, true for a model on a paid endpoint, and `remote`, true for one off the owner's devices ([Paid models](#paid-models)) |
+| `GET /v1/models` | Every model currently served in the mesh, plus aliases. Each model's `conflux` object has its `capabilities`, `max_image_dimension`, `context_tokens` per slot, `content_filter`, true when the model declines some content, its `tags`, `answers`, `any`, `asked` or `backstop`, and `only_when_asked`, true for `asked` and `backstop` alike ([Ask for what the work needs](#ask-for-what-the-work-needs), [What `any` will promise](#what-any-will-promise)), `paid`, true for a model on a paid endpoint, and `remote`, true for one off the owner's devices ([Paid models](#paid-models)) |
 | `POST /v1/chat/completions` | One request, including image input |
 
 Requests and responses follow the OpenAI schema, including `response_format`
@@ -234,11 +234,14 @@ how many requests the gateway can send it now, and its `model` is the model
 it serves. Add up `capacity` over the hosts serving what you ask for:
 
 - for a model by its ID, the hosts whose `model` is that ID;
-- for `any`, every host;
+- for `any`, every host whose model `/v1/models` lists with `answers` set to
+  `any`;
 - for another alias, the hosts whose model `/v1/models` lists with what the
   alias needs: `vision` in its `capabilities`, `content_filter` false, enough
-  `context_tokens`, or the tags it names. Leave out models with
-  `only_when_asked` unless you name one of their tags.
+  `context_tokens`, or the tags it names. Leave out models whose `answers`
+  is `asked` unless you name one of their tags, and those whose `answers`
+  is `backstop` unless you name them: they take a request only when no
+  other host can.
 
 The one more for each host on another device is because a fast host there
 takes a request ahead of a free slot, so its next input has already crossed
@@ -362,14 +365,16 @@ request that sends a few hundred descriptions and asks for a sequence needs
 capable model, so `any`, `any-vision` and requests for facts alone, such as
 `any+context-32k`, never reach it. It answers its exact ID, and requests
 naming one of its tags. So send ordinary work to `any` or `any-vision`, and
-name a tag only for the requests that need it. To prefer a quick model and
-fall back on a capable one:
+name a tag only for the requests that need it. An owner can also make a
+model a backstop, which answers what it meets only when no other model can
+take it ([What `any` will promise](#what-any-will-promise)). To prefer a
+quick model and fall back on a capable one:
 
 ```
 Conflux-Models: any-vision, any+image-critique
 ```
 
-**`/v1/models` shows each model's `tags`**, `only_when_asked` and
+**`/v1/models` shows each model's `tags`**, `answers`, `only_when_asked` and
 `context_tokens`, in its `conflux` object, and lists `any+<tag>` for each tag
 a served model carries. A peer running a conflux from before tags shows
 none, holds nothing back, and gives no `context_tokens`, so no
@@ -385,21 +390,24 @@ take ([Send a deadline](#send-a-deadline)).
 ### What `any` will promise
 
 > **Status: partly built** ([design.md](design.md#what-any-promises)).
-> Reading what a request needs is built. The rest is planned, and every name
-> that works today keeps working.
+> Reading what a request needs is built, and so are backstops and
+> `Conflux-Backstop`. Groups and `local` are planned, and every name that
+> works today keeps working.
 
 - **Names starting `any` float.** What answers them changes as the mesh's
   models do. Record `model` from every response, and name an exact ID only
   when you need that model and no other.
-- **The owner decides which models answer `any`**, paid remote endpoints
-  included, and which answer only as a backstop: when no other model your
+- **The owner decides which models answer `any`**, and which answer only
+  as a backstop, *built*, as paid remote endpoints will: when no other model your
   request accepts can take it in time, because every other one declined it
   or is too busy for your deadline, or none is serving. Without a deadline,
   being busy never sends your request to a backstop: it waits, as now.
   Accepting a model that isn't a backstop anywhere in `Conflux-Models` puts
   it ahead of every backstop. Naming a backstop's exact ID reaches it directly.
-- **An answer from a backstop says so**, in `Conflux-Backstop`: `declined`,
-  `deadline` or `unavailable`, for why it went there.
+- **An answer from a backstop says so**, *built*, in `Conflux-Backstop`:
+  `declined`, `deadline` or `unavailable`, for why it went there. An answer
+  to a request that named the backstop has none. `/v1/models` says how each
+  model answers, in `answers`.
 - **Ask for `any+local`** when the work mustn't leave the owner's devices,
   such as personal photographs, or mustn't cost money. `local` narrows like
   any other term, and means the same whether or not the mesh has a remote
@@ -420,9 +428,9 @@ take ([Send a deadline](#send-a-deadline)).
 ### Paid models
 
 > **Status: partly built** ([design.md](design.md#paid-endpoints)). A paid
-> model answers only its exact ID for now, never `any` or a tag, and
-> `Conflux-Backstop` isn't sent yet. The rest is planned, and the header
-> names may change.
+> model answers only its exact ID for now, never `any` or a tag, so no
+> answer from one carries `Conflux-Backstop` yet. The rest is planned, and
+> the header names may change.
 
 The mesh's owner can add a paid, OpenAI-compatible API, such as Amazon
 Bedrock or OpenRouter, and decides how each of its models answers, as for

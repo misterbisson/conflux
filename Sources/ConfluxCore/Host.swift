@@ -49,10 +49,14 @@ public struct RequestOptions: Sendable, Equatable {
     /// The request may wait on the host for its next free slot: it was sent
     /// ahead, so that a slot freeing up doesn't wait for a round trip.
     public var prefetch: Bool
+    /// Sent to a backstop, and why: a host on another device passes it on
+    /// in `Conflux-Backstop`, which a backstop requires.
+    public var backstop: BackstopReason?
 
-    public init(id: UUID = UUID(), prefetch: Bool = false) {
+    public init(id: UUID = UUID(), prefetch: Bool = false, backstop: BackstopReason? = nil) {
         self.id = id
         self.prefetch = prefetch
+        self.backstop = backstop
     }
 }
 
@@ -125,6 +129,10 @@ public struct HostReply: Sendable, Equatable {
     /// request before this answer, in the order they did, each once. The
     /// client reads them in `Conflux-Declined`.
     public var declinedBy: [String] = []
+    /// Set by the gateway too: why the request went to a backstop, when the
+    /// model that answered is one. The client reads it in
+    /// `Conflux-Backstop`.
+    public var backstop: BackstopReason?
 
     public init(status: Int, body: Data, model: ModelInfo? = nil, retryElsewhere: Bool = false) {
         self.status = status

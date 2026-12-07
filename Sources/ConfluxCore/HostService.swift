@@ -44,6 +44,13 @@ public enum HostProtocol {
     /// has no model file. Hosts before it was added ignore it, so a gateway
     /// sends it only to a host whose status listed `hosts`.
     public static let hostHeader = "Conflux-Host"
+    /// On a completion: why the gateway sent it to a backstop, `declined`,
+    /// `deadline` or `unavailable`, or `named` when the request named the
+    /// backstop's exact ID in `Conflux-Models`. A backstop declines a
+    /// request without it, `unsuitable`, unless the body's `model` is its
+    /// exact ID, so a gateway from before backstops can't send it work
+    /// first.
+    public static let backstopHeader = ContractHeader.backstop
 }
 
 /// What a host tells gateways about itself, polled every second.
@@ -282,13 +289,19 @@ final class HostService: Sendable {
                                 body: ChatCompletionResult.error(message, type: "server_error"))
         }
         let prefetch = request.header(HostProtocol.prefetchHeader) == "1"
+        // Any mark will do, a newer gateway's reason included: only a
+        // request with none is held to the backstop's rule.
+        let backstop = request.header(HostProtocol.backstopHeader).flatMap { $0.isEmpty ? nil : $0 }
+            .map { BackstopReason(rawValue: $0) ?? .named }
         let id = request.header(HostProtocol.requestIDHeader)
         let outcome: Outcome
         if let id, running.cancelledEarly(id) {
             outcome = .cancelled
         } else {
             let scheduler = self.scheduler, body = request.body
-            let task = Task { await scheduler.run(body, onHost: hostID, deadline: deadline, prefetch: prefetch) }
+            let task = Task {
+                await scheduler.run(body, onHost: hostID, deadline: deadline, prefetch: prefetch, backstop: backstop)
+            }
             if let id, !running.start(id, task) { task.cancel() }
             // The gateway that sent it closed the connection: it won't read
             // the answer, so the slot goes to other work.

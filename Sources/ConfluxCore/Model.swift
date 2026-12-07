@@ -21,9 +21,9 @@ public struct ModelInfo: Sendable, Equatable, Codable {
     /// The work the owner trusts the model with (`ModelTag`), sorted. Image
     /// tags only on a model that reads images.
     public var tags: [String]
-    /// Whether the owner holds the model back, so it answers only requests
-    /// that name it or one of its tags (`ModelChoice.Needs`).
-    public var onlyWhenAsked: Bool
+    /// When it answers a request that doesn't name its exact ID, as its
+    /// owner says (`Answers`).
+    public var answers: Answers
     /// Whether its runtime refuses requests that send `tools`, as Apple's
     /// model's session, built with none, does (`RequestNeeds`).
     public var refusesTools: Bool
@@ -45,7 +45,7 @@ public struct ModelInfo: Sendable, Equatable, Codable {
 
     public init(id: String, capabilities: Set<Capability>, fingerprint: String, maxImageDimension: Int? = nil,
                 contentFilter: Bool = false, contextTokens: Int? = nil, tags: [String] = [],
-                onlyWhenAsked: Bool = false, refusesTools: Bool = false, unenforced: [String] = [],
+                answers: Answers = .any, refusesTools: Bool = false, unenforced: [String] = [],
                 paid: Bool = false, remote: Bool = false) {
         self.id = id
         self.capabilities = capabilities
@@ -54,7 +54,7 @@ public struct ModelInfo: Sendable, Equatable, Codable {
         self.contentFilter = contentFilter
         self.contextTokens = contextTokens
         self.tags = tags
-        self.onlyWhenAsked = onlyWhenAsked
+        self.answers = answers
         self.refusesTools = refusesTools
         self.unenforced = Set(unenforced).sorted()
         self.paid = paid
@@ -62,7 +62,8 @@ public struct ModelInfo: Sendable, Equatable, Codable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, capabilities, fingerprint, maxImageDimension, contentFilter, contextTokens, tags, onlyWhenAsked
+        case id, capabilities, fingerprint, maxImageDimension, contentFilter, contextTokens, tags, answers
+        case onlyWhenAsked
         case refusesTools, unenforced
         case paid, remote
     }
@@ -80,7 +81,8 @@ public struct ModelInfo: Sendable, Equatable, Codable {
         contextTokens = try container.decodeIfPresent(Int.self, forKey: .contextTokens)
         // A peer from before tags has none, and holds nothing back.
         tags = try container.decodeIfPresent([String].self, forKey: .tags) ?? []
-        onlyWhenAsked = try container.decodeIfPresent(Bool.self, forKey: .onlyWhenAsked) ?? false
+        answers = Answers(try container.decodeIfPresent(String.self, forKey: .answers),
+                          onlyWhenAsked: try container.decodeIfPresent(Bool.self, forKey: .onlyWhenAsked) ?? false)
         // A peer from before these were reported says nothing, and is taken
         // to accept tools and every schema, as it was.
         refusesTools = try container.decodeIfPresent(Bool.self, forKey: .refusesTools) ?? false
@@ -89,9 +91,12 @@ public struct ModelInfo: Sendable, Equatable, Codable {
         remote = try container.decodeIfPresent(Bool.self, forKey: .remote) ?? false
     }
 
-    /// Leaves out tags when there are none, and holding back when it's off,
+    /// Leaves out tags when there are none, and `answers` when it's `any`,
     /// so a model the owner hasn't labelled reads as it did before them. So
-    /// too refusing tools, and what its runtime can't enforce.
+    /// too refusing tools, and what its runtime can't enforce. A model that
+    /// answers only when asked, or as a backstop, also says
+    /// `only_when_asked`, so a gateway from before backstops leaves it out of
+    /// `any`.
     public func encode(to encoder: any Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(id, forKey: .id)
@@ -101,7 +106,8 @@ public struct ModelInfo: Sendable, Equatable, Codable {
         try container.encode(contentFilter, forKey: .contentFilter)
         try container.encodeIfPresent(contextTokens, forKey: .contextTokens)
         if !tags.isEmpty { try container.encode(tags, forKey: .tags) }
-        if onlyWhenAsked { try container.encode(onlyWhenAsked, forKey: .onlyWhenAsked) }
+        if answers != .any { try container.encode(answers.rawValue, forKey: .answers) }
+        if answers.heldBack { try container.encode(true, forKey: .onlyWhenAsked) }
         if refusesTools { try container.encode(refusesTools, forKey: .refusesTools) }
         if !unenforced.isEmpty { try container.encode(unenforced, forKey: .unenforced) }
         if paid { try container.encode(paid, forKey: .paid) }
@@ -112,8 +118,45 @@ public struct ModelInfo: Sendable, Equatable, Codable {
     public func labelled(_ labels: ModelLabels) -> ModelInfo {
         var model = self
         model.tags = labels.tags.filter { !ModelTag.needsVision($0) || capabilities.contains(.vision) }
-        model.onlyWhenAsked = labels.onlyWhenAsked
+        model.answers = labels.answers
         return model
+    }
+}
+
+/// When a model answers a request that doesn't name its exact ID, as its
+/// owner says (docs/design.md, What `any` promises).
+public enum Answers: String, Sendable, Codable, CaseIterable, Identifiable {
+    /// Every request whose terms it meets.
+    case any
+    /// Requests naming it or one of its tags: never `any`, nor a request
+    /// for facts alone.
+    case asked
+    /// Requests whose terms it meets, but only when no other host the
+    /// request accepts can take it: every other declined it, none is
+    /// serving, or waiting for one would miss the request's deadline.
+    case backstop
+
+    public var id: String { rawValue }
+
+    /// From what a peer or saved settings say: `answers`, or, from before
+    /// it, whether the model was held back, which is `asked`. A value from a
+    /// newer version that this one doesn't know is taken as held back, if it
+    /// says so, so it answers no more than its owner meant.
+    public init(_ name: String?, onlyWhenAsked: Bool) {
+        self = name.flatMap(Answers.init(rawValue:)) ?? (onlyWhenAsked ? .asked : .any)
+    }
+
+    /// Whether a gateway from before backstops, which knows only holding
+    /// back, should leave it out of `any`: `only_when_asked`.
+    public var heldBack: Bool { self != .any }
+
+    /// In a few words, as `conflux serve` and the README say it.
+    public var summary: String {
+        switch self {
+        case .any: "any"
+        case .asked: "only when asked for"
+        case .backstop: "as a backstop"
+        }
     }
 }
 
@@ -177,35 +220,47 @@ public enum ModelTag {
 }
 
 /// What the owner says about a model: the work it's trusted with, and
-/// whether it answers only when asked for.
+/// when it answers.
 public struct ModelLabels: Sendable, Equatable, Codable {
     /// Lowercased, well formed, each once, sorted.
     public let tags: [String]
-    public let onlyWhenAsked: Bool
+    public let answers: Answers
 
-    public init(tags: [String] = [], onlyWhenAsked: Bool = false) {
+    public init(tags: [String] = [], answers: Answers = .any) {
         self.tags = Set(tags.map { $0.trimmingCharacters(in: .whitespaces).lowercased() })
             .filter(ModelTag.isValid).sorted()
-        self.onlyWhenAsked = onlyWhenAsked
+        self.answers = answers
     }
 
-    enum CodingKeys: String, CodingKey { case tags, onlyWhenAsked }
+    enum CodingKeys: String, CodingKey { case tags, answers, onlyWhenAsked }
 
-    /// Settings edited by hand are held to the same rules.
+    /// Settings edited by hand are held to the same rules, and settings
+    /// saved before `answers` hold a model back as `asked`.
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         self.init(tags: try values.decodeIfPresent([String].self, forKey: .tags) ?? [],
-                  onlyWhenAsked: try values.decodeIfPresent(Bool.self, forKey: .onlyWhenAsked) ?? false)
+                  answers: Answers(try values.decodeIfPresent(String.self, forKey: .answers),
+                                   onlyWhenAsked: try values.decodeIfPresent(Bool.self, forKey: .onlyWhenAsked)
+                                       ?? false))
+    }
+
+    /// Writes `onlyWhenAsked` too, for a model held back or a backstop, so
+    /// a version from before `answers` still holds it back.
+    public func encode(to encoder: any Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(tags, forKey: .tags)
+        if answers != .any { try values.encode(answers.rawValue, forKey: .answers) }
+        if answers.heldBack { try values.encode(true, forKey: .onlyWhenAsked) }
     }
 
     /// The same, with a tag added or taken away.
     public func with(_ tag: String, _ on: Bool) -> ModelLabels {
-        ModelLabels(tags: on ? tags + [tag] : tags.filter { $0 != tag }, onlyWhenAsked: onlyWhenAsked)
+        ModelLabels(tags: on ? tags + [tag] : tags.filter { $0 != tag }, answers: answers)
     }
 
-    /// The same, held back or not.
-    public func held(_ onlyWhenAsked: Bool) -> ModelLabels {
-        ModelLabels(tags: tags, onlyWhenAsked: onlyWhenAsked)
+    /// The same, answering as given.
+    public func answering(_ answers: Answers) -> ModelLabels {
+        ModelLabels(tags: tags, answers: answers)
     }
 
     /// What a model is labelled before its owner says: Apple's model, kept
@@ -241,6 +296,10 @@ public struct ModelChoice: Sendable, Equatable {
             case .exact(let id): id == model.id || (id == AppleModelHost.alias && AppleModelHost.isApple(model))
             case .needs(let needs): needs.accepts(model)
             }
+        }
+
+        var isExact: Bool {
+            if case .exact = self { true } else { false }
         }
 
         /// As a client would write it.
@@ -298,11 +357,13 @@ public struct ModelChoice: Sendable, Equatable {
         }
 
         /// A model held back answers only a request naming one of its tags.
-        /// A paid model answers none: only its exact ID reaches it, until
-        /// paid models can be backstops (docs/plan.md, *Paid endpoints*).
+        /// A backstop matches as any model does: the scheduler decides when
+        /// it may take the request (`ModelChoice.place`). A paid model
+        /// answers none: only its exact ID reaches it, until paid models can
+        /// be backstops (docs/plan.md, *Paid endpoints*).
         public func accepts(_ model: ModelInfo) -> Bool {
             if model.paid { return false }
-            if model.onlyWhenAsked, tags.isDisjoint(with: model.tags) { return false }
+            if model.answers == .asked, tags.isDisjoint(with: model.tags) { return false }
             if vision, !model.capabilities.contains(.vision) { return false }
             if unfiltered, model.contentFilter { return false }
             if let contextTokens, (model.contextTokens ?? 0) < contextTokens { return false }
@@ -366,5 +427,22 @@ public struct ModelChoice: Sendable, Equatable {
     /// As `rank`, by the options alone, whatever the body needs.
     public func named(_ model: ModelInfo) -> Int? {
         options.firstIndex { $0.accepts(model) }
+    }
+
+    /// Where the scheduler places a model among the options, lower first:
+    /// by `rank`, except a backstop. An option naming a backstop's exact ID
+    /// reaches it as any model. Otherwise it's reached only when
+    /// `backstops` allows, and then after every model that isn't one, in
+    /// the client's order (docs/design.md, What `any` promises).
+    public func place(_ model: ModelInfo, backstops: Bool) -> Int? {
+        guard requires.accepts(model) else { return nil }
+        guard model.answers == .backstop else { return named(model) }
+        if let exact = options.firstIndex(where: { $0.isExact && $0.accepts(model) }) { return exact }
+        return backstops ? named(model).map { options.count + $0 } : nil
+    }
+
+    /// Whether an option names this model by its exact ID.
+    public func namesExactly(_ model: ModelInfo) -> Bool {
+        options.contains { $0.isExact && $0.accepts(model) }
     }
 }

@@ -145,6 +145,50 @@ public struct FailureCounts: Sendable, Equatable {
     }
 }
 
+/// Why a request went to a backstop: a model that answers only when no
+/// other host the request accepts can take it (docs/design.md, What `any`
+/// promises). Clients read it in `Conflux-Backstop`, and backstops require
+/// it in the host protocol.
+public enum BackstopReason: String, Sendable, Equatable, CaseIterable {
+    /// Every other host it accepts declined it.
+    case declined
+    /// Waiting for a slot on another host would miss its deadline.
+    case deadline
+    /// No other host it accepts is serving.
+    case unavailable
+    /// It named the backstop by its exact ID, in `Conflux-Models`, so it
+    /// isn't a backstop's request at all. Only in the host protocol, where
+    /// the host can't see that header: never in a response.
+    case named
+
+    /// Why, as a client reads it in `Conflux-Backstop`: nil for `named`.
+    public var forClients: BackstopReason? { self == .named ? nil : self }
+}
+
+/// What a backstop answered, by why it was sent there.
+public struct BackstopCounts: Sendable, Equatable {
+    public var declined = 0
+    public var deadline = 0
+    public var unavailable = 0
+
+    public init(declined: Int = 0, deadline: Int = 0, unavailable: Int = 0) {
+        self.declined = declined
+        self.deadline = deadline
+        self.unavailable = unavailable
+    }
+
+    public var total: Int { declined + deadline + unavailable }
+
+    mutating func record(_ reason: BackstopReason) {
+        switch reason {
+        case .declined: declined += 1
+        case .deadline: deadline += 1
+        case .unavailable: unavailable += 1
+        case .named: break
+        }
+    }
+}
+
 /// Requests a host declined that another host might take: refusals with
 /// `HostReply.retryElsewhere`. Not failures, so they don't count against a
 /// host, but each costs a slot for as long as it took, and the request's
@@ -173,6 +217,9 @@ public struct DeclineCounts: Sendable, Equatable {
     /// counted as unsupported.
     mutating func record(_ reply: HostReply, seconds: Double) {
         switch Self.code(of: reply.body) {
+        // A backstop refusing a request its gateway didn't mark for it:
+        // the gateway's doing, from before backstops, not the model's.
+        case "backstop_only": return
         case "content_filter": content += 1
         case "context_length_exceeded": length += 1
         default: unsupported += 1
@@ -268,6 +315,8 @@ public struct HostSnapshot: Sendable, Equatable, Identifiable {
     /// The last request that failed on it, by this scheduler's count: why,
     /// and when. Kept, like its counts, if it leaves and comes back.
     public var lastFailure: HostFailure?
+    /// What it answered as a backstop, by why each request was sent to it.
+    public var backstop: BackstopCounts
 
     public init(id: String, model: ModelInfo? = nil, state: HostState, slots: Int = 0, capacity: Int = 0,
                 active: Int = 0, completed: Int = 0, failures: FailureCounts = FailureCounts(),
@@ -276,7 +325,7 @@ public struct HostSnapshot: Sendable, Equatable, Identifiable {
                 freeSeconds: Double = 0, held: Int = 0, prefetched: Int = 0, hardware: HardwareInfo? = nil,
                 utilization: Double? = nil, requestSeconds: Percentiles? = nil, busySlotSeconds: Double = 0,
                 slotSeconds: Double = 0, rejoined: Int = 0, lastFailure: HostFailure? = nil,
-                pace: HostPace = HostPace()) {
+                pace: HostPace = HostPace(), backstop: BackstopCounts = BackstopCounts()) {
         self.id = id
         self.model = model
         self.state = state
@@ -300,6 +349,7 @@ public struct HostSnapshot: Sendable, Equatable, Identifiable {
         self.slotSeconds = slotSeconds
         self.rejoined = rejoined
         self.lastFailure = lastFailure
+        self.backstop = backstop
     }
 
     /// Requests that failed because of the host.
@@ -321,6 +371,8 @@ public struct SchedulerSnapshot: Sendable, Equatable {
     public var declined: DeclineCounts = DeclineCounts()
     /// Requests completed on another host after one or more declined them.
     public var rerouted = 0
+    /// Requests backstops answered, by why each was sent to one.
+    public var backstop = BackstopCounts()
     /// Answers of 429: no slot in time.
     public var busy: Int
     /// Answers of 503: hosts failed and time ran out, none was up, or this
@@ -419,6 +471,8 @@ public actor Scheduler {
         var rejoined = 0
         /// Why the last request that failed here failed, and when.
         var lastFailure: HostFailure?
+        /// What it answered as a backstop, and why each went there.
+        var backstop = BackstopCounts()
 
         /// What's counted about a host, kept when it leaves so that its
         /// counts carry over if it comes back with the same ID.
@@ -435,6 +489,7 @@ public actor Scheduler {
             var slotTime: TimeInterval
             var rejoined: Int
             var lastFailure: HostFailure?
+            var backstop: BackstopCounts
         }
 
         var counts: Counts {
@@ -442,7 +497,7 @@ public actor Scheduler {
                 Counts(completed: completed, failures: failures, declined: declined, prefetched: prefetched,
                        recent: recent, durations: durations, freeTime: freeTime, idleTime: idleTime,
                        busySlotTime: busySlotTime, slotTime: slotTime, rejoined: rejoined,
-                       lastFailure: lastFailure)
+                       lastFailure: lastFailure, backstop: backstop)
             }
             set {
                 completed = newValue.completed
@@ -457,6 +512,7 @@ public actor Scheduler {
                 slotTime = newValue.slotTime
                 rejoined = newValue.rejoined
                 lastFailure = newValue.lastFailure
+                backstop = newValue.backstop
             }
         }
 
@@ -505,6 +561,10 @@ public actor Scheduler {
             return free > 0 ? .ready : .busy
         }
 
+        /// Whether it takes work, or will: slots, requests still running, or
+        /// a limit that lifts at a known time.
+        var serving: Bool { capacity > 0 || !active.isEmpty || limitedUntil != nil }
+
         /// How long a request of this size is likely to take here: from its
         /// pace once that's known, otherwise its typical time, the same for
         /// any request. Nil for a host not yet timed.
@@ -534,6 +594,8 @@ public actor Scheduler {
         /// May wait on the host for a slot if another gateway took the free
         /// one first: sent to a fast host. True of every request sent ahead.
         var mayWait = false
+        /// Sent to a backstop, and why: the mark a backstop requires.
+        var backstop: BackstopReason?
     }
 
     struct Waiter {
@@ -544,6 +606,9 @@ public actor Scheduler {
         /// Waiting for a slot on this host only: a request a peer's gateway
         /// sent ahead.
         var pinned: String?
+        /// Backstops may take it too, after every other host, and why. Nil
+        /// while it waits for the hosts that aren't backstops.
+        var backstop: BackstopReason?
         let remaining: () -> TimeInterval?
         let continuation: CheckedContinuation<Lease?, Never>
     }
@@ -561,6 +626,7 @@ public actor Scheduler {
     private var failures = FailureCounts()
     private var declined = DeclineCounts()
     private var reroutedCount = 0
+    private var backstopCount = BackstopCounts()
     private var recent: [Date] = []
     /// Each host's last day, by the minute, kept here so it outlasts hosts
     /// that leave and come back.
@@ -902,10 +968,15 @@ public actor Scheduler {
 
         let eligible = entries.values.filter { $0.model.map { choice.rank($0) != nil } ?? false }
         // Stop waiting once there'd be no time left to run on even the
-        // fastest eligible host.
-        let quickest = eligible.compactMap { $0.expected(size) }.min() ?? 0
-        let queueUntil = deadline.map { $0.addingTimeInterval(-config.margin - quickest) }
-            ?? Date().addingTimeInterval(config.defaultQueueWait)
+        // fastest host it may go to: those that aren't backstops, unless
+        // backstops may take it too, or they're all it has.
+        let regular = eligible.filter { $0.model.map { choice.place($0, backstops: false) != nil } ?? false }
+        func queueUntil(backstops: Bool) -> Date {
+            let hosts = backstops || regular.isEmpty ? eligible : regular
+            let quickest = hosts.compactMap { $0.expected(size) }.min() ?? 0
+            return deadline.map { $0.addingTimeInterval(-config.margin - quickest) }
+                ?? Date().addingTimeInterval(config.defaultQueueWait)
+        }
         if eligible.isEmpty {
             if seen.values.contains(where: { choice.rank($0) != nil }) {
                 return unavailable(retryAfter: 30, "no host serving an accepted model is running")
@@ -934,23 +1005,44 @@ public actor Scheduler {
         // Time spent waiting for a slot, on every try.
         var waited: TimeInterval = 0
         defer { noteWait(waited) }
+        // It waited for the hosts that aren't backstops as long as a backstop
+        // could still finish it, and got no slot.
+        var overdue = false
         while true {
             // Its client has gone: no one would read the answer.
             if Task.isCancelled { return .cancelled }
+            // Whether backstops may take it, and why (docs/design.md, What
+            // `any` promises). A request with no deadline never overflows.
+            let backstop = backstopReason(choice: choice, size: size, tried: tried, declinedBy: declinedBy,
+                                          remaining: remaining(), overdue: overdue)
             // Only limited hosts could take it: worth waiting for only if
             // the soonest would still finish it in time.
-            if let retryAfter = limitedWait(choice: choice, size: size, excluding: tried, until: queueUntil) {
+            if let retryAfter = limitedWait(choice: choice, size: size, excluding: tried,
+                                            until: queueUntil(backstops: backstop != nil),
+                                            backstops: backstop != nil) {
                 busyCount += 1
                 return .busy(retryAfter: retryAfter)
             }
+            // While it waits for the other hosts, a backstop could take it
+            // if the wait runs long: it stops waiting while the backstop
+            // would still finish it, and looks again.
+            var until = queueUntil(backstops: backstop != nil)
+            if backstop == nil, !overdue, let deadline,
+               let latest = backstopLatest(choice: choice, size: size, tried: tried, deadline: deadline) {
+                until = min(until, latest)
+            }
             let asked = Date()
-            let acquired = await acquire(choice: choice, size: size, excluding: tried, until: queueUntil,
-                                         remaining: remaining)
+            let acquired = await acquire(choice: choice, size: size, excluding: tried, until: until,
+                                         remaining: remaining, backstop: backstop)
             waited += Date().timeIntervalSince(asked)
             guard let lease = acquired else {
                 if Task.isCancelled { return .cancelled }
+                if backstop == nil, !overdue, hasBackstop(for: choice, excluding: tried) {
+                    overdue = true
+                    continue
+                }
                 busyCount += 1
-                return .busy(retryAfter: estimateWait(choice))
+                return .busy(retryAfter: estimateWait(choice, backstops: backstop != nil))
             }
             guard let model = entries[lease.host]?.model else {
                 entries[lease.host]?.active[lease.id] = nil
@@ -965,9 +1057,16 @@ public actor Scheduler {
             switch answer.result {
             case .success(var reply):
                 reply.declinedBy = declinedBy
+                // A hedged copy never runs on a backstop, so only the lease's
+                // own host answers as one.
+                reply.backstop = hostID == lease.host ? lease.backstop?.forClients : nil
                 if (200..<300).contains(reply.status) {
                     completedCount += 1
                     if !declinedBy.isEmpty { reroutedCount += 1 }
+                    if let reason = reply.backstop {
+                        entries[hostID]?.backstop.record(reason)
+                        backstopCount.record(reason)
+                    }
                     recent.append(Date())
                     return .completed(reply, model: reply.model ?? answer.model)
                 }
@@ -1019,8 +1118,11 @@ public actor Scheduler {
                 case .failed(let status, let why): "runtime answered \(status): \(why)"
                 case .cancelled: "the request was cancelled"
                 }
-                let others = entries.values.contains { $0.model.map { choice.rank($0) != nil } ?? false
-                    && !tried.contains($0.host.id) && $0.capacity > 0 }
+                // Another host to send it to, not a backstop: a failure
+                // here doesn't let one take it while the hosts it accepts
+                // first could.
+                let others = entries.values.contains { $0.model.map { choice.place($0, backstops: false) != nil }
+                    ?? false && !tried.contains($0.host.id) && $0.capacity > 0 }
                 let outOfTimeNow = remaining().map { $0 <= 0 } ?? false
                 if !others || outOfTimeNow {
                     if case .busy = error {
@@ -1035,6 +1137,9 @@ public actor Scheduler {
                         tried.remove(hostID)
                         continue
                     }
+                    // Every host it accepts first failed it, or can't be
+                    // reached: a backstop may take it, as unavailable.
+                    if !outOfTimeNow, hasBackstop(for: choice, excluding: tried) { continue }
                     return unavailable(retryAfter: 5, message)
                 }
             }
@@ -1048,12 +1153,17 @@ public actor Scheduler {
         let started = Date()
         let timeout = remaining() ?? config.maxExecution
         let result: Result<HostReply, HostError>
-        if timeout <= 0 {
+        if let model = entries[lease.host]?.model,
+           let refusal = Self.backstopRefusal(model, mark: lease.backstop, body: body) {
+            // The rule a backstop on another device keeps, kept for one
+            // here too, whatever sent the request.
+            result = .success(refusal)
+        } else if timeout <= 0 {
             result = .failure(.unavailable("no time left before the deadline"))
         } else {
             do {
-                result = .success(try await host.complete(body, timeout: timeout,
-                                                          options: RequestOptions(id: lease.id, prefetch: lease.mayWait)))
+                let options = RequestOptions(id: lease.id, prefetch: lease.mayWait, backstop: lease.backstop)
+                result = .success(try await host.complete(body, timeout: timeout, options: options))
             } catch let error as HostError {
                 result = .failure(Task.isCancelled ? .cancelled : error)
             } catch {
@@ -1112,13 +1222,22 @@ public actor Scheduler {
     /// A request sent ahead (`prefetch`) may instead wait here for the next
     /// free slot, ahead of anything else, if nothing else is waiting ahead
     /// and it would still finish in time.
-    public func run(_ body: Data, onHost hostID: String, deadline: Date?, prefetch: Bool = false) async -> Outcome {
+    ///
+    /// A backstop declines, `unsuitable`, a request the gateway didn't mark
+    /// for it with `backstop`, unless the body names its exact ID: a gateway
+    /// from before backstops would otherwise send it work first.
+    public func run(_ body: Data, onHost hostID: String, deadline: Date?, prefetch: Bool = false,
+                    backstop: BackstopReason? = nil) async -> Outcome {
         func remaining() -> TimeInterval? { deadline.map { $0.timeIntervalSinceNow - config.margin } }
         let size = RequestSize(body)
         guard let entry = entries[hostID], let model = entry.model else {
             return .unavailable(retryAfter: 30, message: "this device isn't serving a model")
         }
-        let lease: Lease
+        if let refusal = Self.backstopRefusal(model, mark: backstop, body: body) {
+            // Not counted as a decline (`DeclineCounts`).
+            return .rejected(refusal, model: model)
+        }
+        var lease: Lease
         if entry.free > 0 {
             if let remaining = remaining(), remaining <= (entry.expected(size) ?? 0) {
                 return .busy(retryAfter: 1)
@@ -1148,6 +1267,7 @@ public actor Scheduler {
             }
             lease = held
         }
+        lease.backstop = backstop
         guard let host = entries[hostID]?.host else {
             entries[hostID]?.active[lease.id] = nil
             return .unavailable(retryAfter: 30, message: "this device isn't serving a model")
@@ -1172,16 +1292,32 @@ public actor Scheduler {
         return .unavailable(retryAfter: retryAfter, message: message)
     }
 
+    /// A backstop's refusal of a request no gateway marked for it, unless
+    /// the body names its exact ID: nil when it may take the request. The
+    /// refusal is `unsuitable`, so the gateway that sent it tries another
+    /// host, and it costs nothing.
+    static func backstopRefusal(_ model: ModelInfo, mark: BackstopReason?, body: Data) -> HostReply? {
+        guard model.answers == .backstop, mark == nil else { return nil }
+        let named = (try? JSONSerialization.jsonObject(with: body) as? [String: Any])?["model"] as? String
+        if let named, ModelChoice.Option.exact(named).accepts(model) { return nil }
+        let message = "\(model.id) answers as a backstop: name it by its exact ID, or send the request "
+            + "through a gateway that knows backstops"
+        return HostReply(status: 400, body: ChatCompletionResult.error(message, code: "backstop_only"),
+                         model: model, retryElsewhere: true)
+    }
+
     /// A host with a free slot for this request, now or once one frees up,
     /// or nil if none does before `until`.
+    /// With `backstop`, backstops may take it too, after every other host.
     private func acquire(choice: ModelChoice, size: RequestSize, excluding: Set<String>, until: Date,
-                         remaining: @escaping () -> TimeInterval?) async -> Lease? {
-        if let choice = pick(choice: choice, size: size, excluding: excluding, remaining: remaining()) {
+                         remaining: @escaping () -> TimeInterval?, backstop: BackstopReason? = nil) async -> Lease? {
+        if let choice = pick(choice: choice, size: size, excluding: excluding, remaining: remaining(),
+                             backstop: backstop) {
             defer { account() }
             return reserve(choice)
         }
         return await enqueue(choice: choice, size: size, excluding: excluding, pinned: nil, until: until,
-                             remaining: remaining)
+                             remaining: remaining, backstop: backstop)
     }
 
     /// Holds a request a peer's gateway sent ahead until this host's next
@@ -1208,7 +1344,7 @@ public actor Scheduler {
     }
 
     private func enqueue(choice: ModelChoice, size: RequestSize, excluding: Set<String>, pinned: String?, until: Date,
-                         remaining: @escaping () -> TimeInterval?) async -> Lease? {
+                         remaining: @escaping () -> TimeInterval?, backstop: BackstopReason? = nil) async -> Lease? {
         let wait = until.timeIntervalSinceNow
         guard wait > 0 else { return nil }
         let id = UUID()
@@ -1222,21 +1358,22 @@ public actor Scheduler {
         // SchedulerTests catch it only when built optimized.
         return await withTaskCancellationHandler(operation: {
             await park(id, choice: choice, size: size, excluding: excluding, pinned: pinned, for: wait,
-                       remaining: remaining)
+                       remaining: remaining, backstop: backstop)
         }, onCancel: {
             Task { await self.expire(id) }
         }, isolation: self)
     }
 
     private func park(_ id: UUID, choice: ModelChoice, size: RequestSize, excluding: Set<String>, pinned: String?,
-                      for wait: TimeInterval, remaining: @escaping () -> TimeInterval?) async -> Lease? {
+                      for wait: TimeInterval, remaining: @escaping () -> TimeInterval?,
+                      backstop: BackstopReason?) async -> Lease? {
         await withCheckedContinuation { continuation in
             guard !Task.isCancelled else {
                 continuation.resume(returning: nil)
                 return
             }
             waiting.append(Waiter(id: id, choice: choice, size: size, excluded: excluding, pinned: pinned,
-                                  remaining: remaining,
+                                  backstop: backstop, remaining: remaining,
                                   continuation: continuation))
             account()
             Task { [weak self] in
@@ -1246,10 +1383,13 @@ public actor Scheduler {
         }
     }
 
-    private func reserve(_ choice: Pick) -> Lease { reserve(choice.id, prefetch: choice.prefetch, mayWait: choice.mayWait) }
+    private func reserve(_ choice: Pick) -> Lease {
+        reserve(choice.id, prefetch: choice.prefetch, mayWait: choice.mayWait, backstop: choice.backstop)
+    }
 
-    private func reserve(_ host: String, prefetch: Bool = false, mayWait: Bool = false) -> Lease {
-        let lease = Lease(host: host, id: UUID(), prefetch: prefetch, mayWait: mayWait || prefetch)
+    private func reserve(_ host: String, prefetch: Bool = false, mayWait: Bool = false,
+                         backstop: BackstopReason? = nil) -> Lease {
+        let lease = Lease(host: host, id: UUID(), prefetch: prefetch, mayWait: mayWait || prefetch, backstop: backstop)
         let now = Date()
         entries[host]?.active[lease.id] = now
         if prefetch {
@@ -1272,6 +1412,16 @@ public actor Scheduler {
         var prefetch = false
         /// May wait for a slot if the free one is taken first.
         var mayWait = false
+        /// The mark a backstop requires, when it's one.
+        var backstop: BackstopReason?
+    }
+
+    /// The mark a request sent to this host carries, if its model is a
+    /// backstop: `named` when the request names its exact ID, otherwise why
+    /// backstops may take it.
+    private func mark(_ entry: Entry, for choice: ModelChoice, _ reason: BackstopReason?) -> BackstopReason? {
+        guard let model = entry.model, model.answers == .backstop else { return nil }
+        return choice.namesExactly(model) ? .named : reason
     }
 
     /// The most preferred host with a free slot whose typical time fits,
@@ -1283,10 +1433,15 @@ public actor Scheduler {
     /// a request may wait on a fast host only if it would still have time to
     /// wait behind a whole request, then run. A slow host is never sent
     /// work to wait.
+    ///
+    /// Backstops only with `backstop`, why they may take it, and then after
+    /// every other host.
     private func pick(choice: ModelChoice, size: RequestSize, excluding: Set<String>,
-                      remaining: TimeInterval?) -> Pick? {
+                      remaining: TimeInterval?, backstop: BackstopReason? = nil) -> Pick? {
+        let backstops = backstop != nil
         let quickest = config.prefetch ? entries.values.filter {
-            $0.capacity > 0 && rank($0, for: choice, size: size, excluding: excluding, remaining: remaining) != nil
+            $0.capacity > 0 && rank($0, for: choice, size: size, excluding: excluding, remaining: remaining,
+                                    backstops: backstops) != nil
         }.compactMap { $0.expected(size) }.min() : nil
         func fast(_ entry: Entry) -> Bool {
             guard let quickest, entry.report?.pulls == true, let expected = entry.expected(size),
@@ -1297,7 +1452,8 @@ public actor Scheduler {
 
         let candidates = order.compactMap { id -> (entry: Entry, rank: Int)? in
             guard let entry = entries[id], entry.free > 0,
-                  let rank = rank(entry, for: choice, size: size, excluding: excluding, remaining: remaining)
+                  let rank = rank(entry, for: choice, size: size, excluding: excluding, remaining: remaining,
+                                  backstops: backstops)
             else { return nil }
             return (entry, rank)
         }
@@ -1306,32 +1462,37 @@ public actor Scheduler {
         if let best = candidates.min(by: {
             ($0.rank, $0.entry.expected(size) ?? 0, -$0.entry.free) < ($1.rank, $1.entry.expected(size) ?? 0, -$1.entry.free)
         }) {
-            return Pick(id: best.entry.host.id, mayWait: fast(best.entry))
+            return Pick(id: best.entry.host.id, mayWait: fast(best.entry),
+                        backstop: mark(best.entry, for: choice, backstop))
         }
 
-        let ahead = order.compactMap { id -> (id: String, rank: Int, expected: Double)? in
+        let ahead = order.compactMap { id -> (entry: Entry, rank: Int, expected: Double)? in
             guard let entry = entries[id], entry.canHold, fast(entry), let expected = entry.expected(size),
-                  let rank = rank(entry, for: choice, size: size, excluding: excluding, remaining: remaining)
+                  let rank = rank(entry, for: choice, size: size, excluding: excluding, remaining: remaining,
+                                  backstops: backstops)
             else { return nil }
-            return (id, rank, expected)
+            return (entry, rank, expected)
         }
-        return ahead.min { ($0.rank, $0.expected) < ($1.rank, $1.expected) }.map { Pick(id: $0.id, prefetch: true) }
+        return ahead.min { ($0.rank, $0.expected) < ($1.rank, $1.expected) }
+            .map { Pick(id: $0.entry.host.id, prefetch: true, backstop: mark($0.entry, for: choice, backstop)) }
     }
 
     /// Whether a waiting request could run on this host, free slot or not.
     private func fits(_ waiter: Waiter, _ entry: Entry) -> Bool {
         if let pinned = waiter.pinned { return pinned == entry.host.id }
         return rank(entry, for: waiter.choice, size: waiter.size, excluding: waiter.excluded,
-                    remaining: waiter.remaining()) != nil
+                    remaining: waiter.remaining(), backstops: waiter.backstop != nil) != nil
     }
 
     /// How far down a request's preferences this host is, if the request
     /// could run on it at all, free slot or not: its model is accepted, the
     /// request hasn't failed there, and the time a request its size is
-    /// expected to take there fits.
+    /// expected to take there fits. A backstop only if the request names it,
+    /// or `backstops` allows (`ModelChoice.place`).
     private func rank(_ entry: Entry, for choice: ModelChoice, size: RequestSize, excluding: Set<String>,
-                      remaining: TimeInterval?) -> Int? {
-        guard !excluding.contains(entry.host.id), let model = entry.model, let rank = choice.rank(model)
+                      remaining: TimeInterval?, backstops: Bool = false) -> Int? {
+        guard !excluding.contains(entry.host.id), let model = entry.model,
+              let rank = choice.place(model, backstops: backstops)
         else { return nil }
         if let remaining, remaining <= (entry.expected(size) ?? 0) { return nil }
         return rank
@@ -1352,7 +1513,7 @@ public actor Scheduler {
                     (entries[pinned]?.free ?? 0) > 0 ? Pick(id: pinned) : nil
                 } else {
                     pick(choice: waiter.choice, size: waiter.size, excluding: waiter.excluded,
-                         remaining: waiter.remaining())
+                         remaining: waiter.remaining(), backstop: waiter.backstop)
                 }
                 if let choice {
                     waiting.remove(at: index)
@@ -1495,7 +1656,8 @@ public actor Scheduler {
         guard let target = idle.min(by: { $0.typical < $1.typical }) else { return }
         attempts[id]?.hedged = true
         hedgeCount += 1
-        launch(reserve(target.id), model: target.model, for: id)
+        let marked = entries[target.id].flatMap { mark($0, for: attempt.choice, nil) }
+        launch(reserve(target.id, backstop: marked), model: target.model, for: id)
         account()
     }
 
@@ -1523,9 +1685,10 @@ public actor Scheduler {
     /// the soonest of them couldn't finish it by `until`. Nil when one
     /// could, so the request waits for it, or when another host could take
     /// it, now or once its slot frees.
-    private func limitedWait(choice: ModelChoice, size: RequestSize, excluding: Set<String>, until: Date) -> Int? {
+    private func limitedWait(choice: ModelChoice, size: RequestSize, excluding: Set<String>, until: Date,
+                             backstops: Bool) -> Int? {
         let accepted = entries.values.filter {
-            !excluding.contains($0.host.id) && $0.model.map { choice.rank($0) != nil } ?? false
+            !excluding.contains($0.host.id) && $0.model.map { choice.place($0, backstops: backstops) != nil } ?? false
         }
         guard !accepted.contains(where: { $0.capacity > 0 }) else { return nil }
         let limited = accepted.compactMap { entry in entry.limitedUntil.map { ($0, entry.expected(size) ?? 0) } }
@@ -1537,13 +1700,78 @@ public actor Scheduler {
         return max(1, Int(soonest.0.timeIntervalSinceNow.rounded(.up)))
     }
 
-    /// Seconds until a slot is likely to free up for this choice.
-    func estimateWait(_ choice: ModelChoice) -> Int {
-        let hosts = entries.values.filter { $0.model.map { choice.rank($0) != nil } ?? false && $0.capacity > 0 }
+    // MARK: Backstops
+
+    /// The backstops this request could go to, if allowed: hosts it accepts
+    /// only as backstops, not tried yet.
+    private func backstops(for choice: ModelChoice, excluding: Set<String>) -> [Entry] {
+        entries.values.filter { entry in
+            guard !excluding.contains(entry.host.id), let model = entry.model else { return false }
+            return choice.place(model, backstops: false) == nil && choice.place(model, backstops: true) != nil
+        }
+    }
+
+    private func hasBackstop(for choice: ModelChoice, excluding: Set<String>) -> Bool {
+        backstops(for: choice, excluding: excluding).contains { $0.serving }
+    }
+
+    /// Why backstops may take this request now, or nil while it should wait
+    /// for the hosts it accepts that aren't backstops: when every one of
+    /// those declined it, none is serving, or, for a request with a
+    /// deadline, waiting for a slot on one wouldn't leave time to run there,
+    /// by the expected wait and each host's expected time. A request with no
+    /// deadline never overflows: it waits for the mesh.
+    private func backstopReason(choice: ModelChoice, size: RequestSize, tried: Set<String>, declinedBy: [String],
+                                remaining: TimeInterval?, overdue: Bool) -> BackstopReason? {
+        // None serving: nothing to send it to, so nothing changes.
+        guard hasBackstop(for: choice, excluding: tried) else { return nil }
+        let others = entries.values.filter { $0.model.map { choice.place($0, backstops: false) != nil } ?? false }
+        let left = others.filter { !tried.contains($0.host.id) }
+        if left.isEmpty {
+            // Each was tried: it declined, or failed.
+            let declined = others.contains { $0.model.map { declinedBy.contains($0.id) } ?? false }
+            return declined ? .declined : .unavailable
+        }
+        let serving = left.filter(\.serving)
+        if serving.isEmpty { return .unavailable }
+        guard let remaining else { return nil }
+        // A free slot that fits: it goes there.
+        if serving.contains(where: { $0.free > 0 && remaining > ($0.expected(size) ?? 0) }) { return nil }
+        if overdue { return .deadline }
+        let run = serving.compactMap { $0.expected(size) }.min() ?? 0
+        let open = serving.filter { $0.capacity > 0 }
+        let capacity = open.reduce(0) { $0 + $1.capacity }
+        var wait = capacity > 0 ? Double(estimateWait(hosts: open, capacity: capacity, choice: choice)) : .infinity
+        if let limited = serving.compactMap(\.limitedUntil).min() { wait = min(wait, limited.timeIntervalSinceNow) }
+        return remaining <= wait + run ? .deadline : nil
+    }
+
+    /// The latest a request with a deadline can stop waiting for the other
+    /// hosts and still be finished by a backstop: its deadline, less the
+    /// margin and twice the quickest backstop's expected time, so it isn't
+    /// left with just enough. For backstops not yet timed, the quickest
+    /// other host's, and at least a second. Nil when no backstop could take
+    /// it.
+    private func backstopLatest(choice: ModelChoice, size: RequestSize, tried: Set<String>,
+                                deadline: Date) -> Date? {
+        let backstops = backstops(for: choice, excluding: tried).filter(\.serving)
+        guard !backstops.isEmpty else { return nil }
+        let others = entries.values.filter { $0.model.map { choice.place($0, backstops: false) != nil } ?? false }
+        let expected = backstops.compactMap { $0.expected(size) }.min()
+            ?? others.compactMap { $0.expected(size) }.min() ?? 0
+        return deadline.addingTimeInterval(-config.margin - 2 * max(1, expected))
+    }
+
+    /// Seconds until a slot is likely to free up for this choice, on the
+    /// hosts it accepts that aren't backstops, unless `backstops` may take
+    /// it too, or they're all it has.
+    func estimateWait(_ choice: ModelChoice, backstops: Bool = false) -> Int {
+        var accepted = entries.values.filter { $0.model.map { choice.place($0, backstops: backstops) != nil } ?? false }
+        if accepted.isEmpty { accepted = entries.values.filter { $0.model.map { choice.rank($0) != nil } ?? false } }
+        let hosts = accepted.filter { $0.capacity > 0 }
         let capacity = hosts.reduce(0) { $0 + $1.capacity }
         // A host allowed no request now frees at the time it said.
-        let limited = entries.values.filter { $0.model.map { choice.rank($0) != nil } ?? false }
-            .compactMap(\.limitedUntil).min().map { max(1, Int($0.timeIntervalSinceNow.rounded(.up))) }
+        let limited = accepted.compactMap(\.limitedUntil).min().map { max(1, Int($0.timeIntervalSinceNow.rounded(.up))) }
         guard capacity > 0 else { return limited ?? 30 }
         if let limited { return min(limited, estimateWait(hosts: hosts, capacity: capacity, choice: choice)) }
         return estimateWait(hosts: hosts, capacity: capacity, choice: choice)
@@ -1626,7 +1854,7 @@ public actor Scheduler {
             // Its model's labels too: the owner can change them while it serves.
             let fingerprint = "\(entry.state)|\(entry.capacity)|\(entry.active.count)|\(held(id))|"
                 + (entry.model?.fingerprint ?? "") + "|" + (entry.model?.tags.joined(separator: ",") ?? "")
-                + "|\(entry.model?.onlyWhenAsked ?? false)|\(entry.model?.contextTokens ?? 0)"
+                + "|\(entry.model?.answers.rawValue ?? "")|\(entry.model?.contextTokens ?? 0)"
             if fingerprints[id] != fingerprint {
                 fingerprints[id] = fingerprint
                 generations[id, default: 0] += 1
@@ -1738,7 +1966,7 @@ public actor Scheduler {
                             utilization: activity[id].flatMap { ActivityTotals($0.since(cutoff)).utilization },
                             requestSeconds: Percentiles(e.durations.filter { $0.at > cutoff }.map(\.seconds)),
                             busySlotSeconds: e.busySlotTime, slotSeconds: e.slotTime, rejoined: e.rejoined,
-                            lastFailure: e.lastFailure, pace: e.pace)
+                            lastFailure: e.lastFailure, pace: e.pace, backstop: e.backstop)
     }
 
     public func snapshot() -> SchedulerSnapshot {
@@ -1752,7 +1980,7 @@ public actor Scheduler {
         }
         return SchedulerSnapshot(hosts: hosts, queued: waiting.count, completed: completedCount,
                                  failures: failures, rejected: rejectedCount, declined: declined,
-                                 rerouted: reroutedCount, busy: busyCount,
+                                 rerouted: reroutedCount, backstop: backstopCount, busy: busyCount,
                                  unavailable: unavailableCount, hedged: hedgeCount, hedgeWins: hedgeWinCount,
                                  perHour: Double(recent.filter { $0 > cutoff }.count) * 6,
                                  idleWithWorkSeconds: idleWithWork,

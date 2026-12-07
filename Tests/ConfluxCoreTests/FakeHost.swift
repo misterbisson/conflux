@@ -14,6 +14,7 @@ final class FakeHost: InferenceHost, @unchecked Sendable {
     private(set) var calls = 0
     private var reported: HostReport?
     private var aheadCount = 0
+    private var backstopMarks: [BackstopReason?] = []
     var behavior: @Sendable (Int) async throws -> HostReply
 
     init(id: String, model: String = "model-a", capabilities: Set<ModelInfo.Capability> = [.text, .vision],
@@ -36,11 +37,15 @@ final class FakeHost: InferenceHost, @unchecked Sendable {
     var model: ModelInfo? { get async { lock.withLock { info } } }
 
     /// Labels its model as an owner would, and gives it a context size.
-    func label(tags: [String] = [], onlyWhenAsked: Bool = false, contextTokens: Int? = nil) {
+    func label(tags: [String] = [], answers: Answers = .any, contextTokens: Int? = nil) {
         lock.withLock {
-            info = info?.labelled(ModelLabels(tags: tags, onlyWhenAsked: onlyWhenAsked))
+            info = info?.labelled(ModelLabels(tags: tags, answers: answers))
             info?.contextTokens = contextTokens
         }
+    }
+    /// Changes anything else about its model.
+    func edit(_ change: (inout ModelInfo) -> Void) {
+        lock.withLock { if var model = info { change(&model); info = model } }
     }
     /// Says what its runtime can't take, as a host does in `/conflux/0/host`.
     func refuse(tools: Bool = false, unenforced: [String] = []) {
@@ -63,9 +68,12 @@ final class FakeHost: InferenceHost, @unchecked Sendable {
     var report: HostReport? { get async { lock.withLock { reported } } }
     /// Requests sent to it ahead, to wait for a slot.
     var prefetchCount: Int { lock.withLock { aheadCount } }
+    /// The backstop mark each request it was sent carried, in order.
+    var marks: [BackstopReason?] { lock.withLock { backstopMarks } }
 
     func complete(_ body: Data, timeout: TimeInterval, options: RequestOptions) async throws -> HostReply {
         if options.prefetch { lock.withLock { aheadCount += 1 } }
+        lock.withLock { backstopMarks.append(options.backstop) }
         return try await complete(body, timeout: timeout)
     }
     var callCount: Int { lock.withLock { calls } }
