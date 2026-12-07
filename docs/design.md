@@ -352,7 +352,8 @@ worth looking at again after one.
 > before sending, and each model has one of the three **Answers**
 > settings, with backstops enforced by their hosts. Paid models have the
 > same settings, a backstop by default, and `local` keeps a request off
-> them. Groups are planned
+> them. `/v1/models` lists each group with what all its members
+> guarantee. Left: trying it all in a real mesh
 > ([plan.md](plan.md#phase-4-more-runtimes-and-capabilities)).
 
 `any`, and the terms joined to it, name a pool of models, and a pool is only
@@ -465,14 +466,32 @@ When no served model meets them, the request fails at once, with `400` and
 rather than being tried and declined. A peer from before this lists nothing,
 and is taken to accept schemas and tools, as before.
 
-**Groups.** A tag is a group: the models the owner tagged with it, which
-`any+<tag>` reaches. `/v1/models` lists each group, in `groups` beside
-`data`, so a client that builds a list of models from `data` doesn't show
-groups as models. Each comes with what all its members guarantee: their IDs, the smallest context among them, whether every one
-reads images, and whether any filters content, answers as a backstop, costs
-money or runs off the owner's devices. A client sees before sending that
-`any+editorial` may reach a paid endpoint, or that `any` holds a model with
-4,096 tokens.
+**Groups.** *Built.* `any` is a group, and so is each tag: the models a
+request naming it reaches, matched as the gateway matches the request.
+`any+<tag>` reaches the models the owner tagged with it, those that answer
+only when asked included, and `any` every model not held back. Both reach
+backstops, last. `/v1/models` lists each group in `groups` beside `data`, so
+a client that builds a list of models from `data` doesn't show groups as
+models: `any`, then the vocabulary's tags in its order, then the owner's
+own, each only while a model it reaches is served. Each group has `id`, the
+name to send; `tag`, except for `any`; `members`, the IDs of the models it
+reaches; `backstops`, those of them that answer only as a backstop; `paid`,
+whether any of them costs money; and `guarantees`, what every member holds
+to, backstops included, since a request can reach them:
+
+| Guarantee | Every member |
+|---|---|
+| `vision` | Reads images |
+| `tools` | Takes `tools` |
+| `unenforced` | Enforces every `response_format` schema keyword but these, which some member can't |
+| `unfiltered` | Declines no content |
+| `local` | Is served on the owner's devices, never a remote endpoint |
+| `context_tokens` | Holds at least this many tokens per slot: the smallest member's. Left out when a member doesn't say, as a peer from before it was reported doesn't |
+
+A client sees before sending that `any+editorial` may reach a paid
+endpoint, or that `any` holds a model with 4,096 tokens. The guarantees are
+what the gateway checks a request's needs against, so the gateway leaves
+no member out of a request that needs no more than its group guarantees.
 
 **`local`.** *Built.* A fact, met by every model served on the owner's
 devices, backstops included, and never by a remote endpoint, whatever its
