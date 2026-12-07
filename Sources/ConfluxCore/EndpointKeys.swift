@@ -170,10 +170,13 @@ public final class EndpointChecks: @unchecked Sendable {
     }
 
     /// What a check's result depends on, hashed: not the endpoint's name,
-    /// limits or slots, which don't change what's sent.
+    /// limits or slots, nor when a model answers, which don't change what's
+    /// sent. A model's settings are hashed as they were before `answers`,
+    /// so remembered results still hold, and changing it costs no check.
     static func hash(_ endpoint: Endpoint, _ model: EndpointModel, key: EndpointKey?) -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
+        encoder.userInfo[EndpointModel.forSelfCheck] = true
         let parts = [endpoint.url, (try? encoder.encode(endpoint.fields)).map { String(decoding: $0, as: UTF8.self) } ?? "",
                      (try? encoder.encode(model)).map { String(decoding: $0, as: UTF8.self) } ?? "",
                      key?.digest ?? "no key"]

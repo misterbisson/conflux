@@ -54,9 +54,10 @@ struct EndpointsSection: View {
             Text("Paid endpoints")
         } footer: {
             Text("""
-                Every request to a paid endpoint leaves this Mac and costs money. For now a paid model answers \
-                only requests that name it exactly, such as bedrock/model-id, never any or a tag. Keys stay \
-                in this Mac's keychain.
+                Every request to a paid endpoint leaves this Mac and costs money. A paid model answers as a \
+                backstop unless you set it otherwise: only when the models on your devices can't take a \
+                request in time. Its exact ID, such as bedrock/model-id, always reaches it. Keys stay in \
+                this Mac's keychain.
                 """)
                 .font(.caption).foregroundStyle(.secondary)
         }
@@ -277,8 +278,8 @@ struct EndpointEditor: View {
     }
 }
 
-/// One enabled model's settings: its ID upstream, what it reads, and its
-/// tags.
+/// One enabled model's settings: its ID upstream, what it reads, its tags,
+/// and when it answers: as a backstop unless its owner says otherwise.
 struct EndpointModelRows: View {
     @Binding var model: EndpointModel
     let remove: () -> Void
@@ -309,9 +310,33 @@ struct EndpointModelRows: View {
                 .onChange(of: tagsText) {
                     model.tags = ModelLabels(tags: tagsText.split(separator: ",").map(String.init)).tags
                 }
-            Text("Tags say what it's trusted with. A paid model is reached only by its exact ID for now.")
+            Text("Tags say what it's trusted with.")
+                .font(.caption).foregroundStyle(.secondary)
+            Picker("Answers", selection: $model.answers) {
+                Text("As a backstop").tag(Answers.backstop)
+                Text("Only requests that ask for it").tag(Answers.asked)
+                Text("Any request it meets").tag(Answers.any)
+            }
+            Text(answersExplained)
                 .font(.caption).foregroundStyle(.secondary)
         }
         .padding(.vertical, 4)
+    }
+
+    /// What the Answers setting means for a paid model.
+    var answersExplained: String {
+        let always = "Its exact ID always reaches it, and a request for local never does."
+        switch model.answers {
+        case .backstop:
+            return "Answers any and its tags only when no model on your devices that the request accepts can "
+                + "take it: they declined it, none is serving, or a request with a deadline can't wait for "
+                + "them. A request with no deadline waits for them. \(always)"
+        case .asked:
+            return "Answers requests that name one of its tags, alongside the models on your devices, but "
+                + "never any. \(always)"
+        case .any:
+            return "Answers any and its tags as the models on your devices do, so it may take requests they "
+                + "could have answered, each of which costs money. \(always)"
+        }
     }
 }

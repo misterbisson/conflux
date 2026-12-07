@@ -533,10 +533,17 @@ public actor Scheduler {
             return max(0, min(own, report.free - sent))
         }
 
+        /// Whether every request to it costs its owner money: sent nothing
+        /// ahead and no hedged copy, since each is billed whether or not it
+        /// runs to use, and left out of the mesh's utilization and
+        /// idle-with-work, which measure the owner's own devices.
+        var paid: Bool { model?.paid ?? false }
+
         /// Whether a request may be sent ahead to wait here: a host on
         /// another device that holds none, as far as this gateway knows.
+        /// Never a paid one.
         var canHold: Bool {
-            guard let report, report.pulls, !full, capacity > 0, report.held == 0 else { return false }
+            guard !paid, let report, report.pulls, !full, capacity > 0, report.held == 0 else { return false }
             return (prefetchedAt ?? .distantPast) < report.at
         }
 
@@ -1444,7 +1451,7 @@ public actor Scheduler {
                                     backstops: backstops) != nil
         }.compactMap { $0.expected(size) }.min() : nil
         func fast(_ entry: Entry) -> Bool {
-            guard let quickest, entry.report?.pulls == true, let expected = entry.expected(size),
+            guard let quickest, !entry.paid, entry.report?.pulls == true, let expected = entry.expected(size),
                   expected <= config.prefetchUpTo, expected <= quickest * config.prefetchFactor else { return false }
             // Waits behind a whole request, of the usual size, then runs.
             return remaining.map { $0 > (entry.typical ?? expected) + expected } ?? true
@@ -1648,7 +1655,7 @@ public actor Scheduler {
         let remaining = attempt.remaining()
         let idle = order.compactMap { host -> (id: String, model: ModelInfo, typical: Double)? in
             // Never a paid host: a hedged copy is billed whether or not it wins.
-            guard let entry = entries[host], entry.free > 0, let model = entry.model, !model.paid,
+            guard let entry = entries[host], entry.free > 0, !entry.paid, let model = entry.model,
                   rank(entry, for: attempt.choice, size: attempt.size, excluding: excluding,
                        remaining: remaining) != nil else { return nil }
             return (host, model, entry.expected(attempt.size) ?? .infinity)
@@ -1826,8 +1833,10 @@ public actor Scheduler {
                 let busy = Double(entry.slotsBusy) * span, offered = Double(entry.slotsOffered) * span
                 entry.busySlotTime += busy
                 entry.slotTime += offered
-                // A host that counts its own goes by its count instead.
-                if entry.report?.slotSeconds == nil {
+                // A host that counts its own goes by its count instead. A
+                // paid host's slots aren't the owner's devices' capacity,
+                // so they stay out of the activity utilization comes from.
+                if entry.report?.slotSeconds == nil, !entry.paid {
                     activity[id, default: ActivityLog()].slots(busy: busy, offered: offered, from: since, to: now)
                 }
             }
@@ -1847,7 +1856,9 @@ public actor Scheduler {
             let waited = waiting.contains { fits($0, entry) }
             entry.freeSince = free ? now : nil
             entry.waitedSince = waited ? now : nil
-            entry.idleSince = free && waited && entry.report == nil ? now : nil
+            // A paid host with a free slot isn't capacity going to waste:
+            // a backstop's is meant to sit free.
+            entry.idleSince = free && waited && entry.report == nil && !entry.paid ? now : nil
             entries[id] = entry
 
             // What a peer's gateway sees of this host, to tell it when it changes.
@@ -1903,7 +1914,7 @@ public actor Scheduler {
             guard reported.at > last.at else { return }
             let span = reported.at.timeIntervalSince(last.at)
             let free = reported.seconds - last.free
-            if free > 0, span > 0 { // A count that went down is a host that restarted.
+            if free > 0, span > 0, !entry.paid { // A count that went down is a host that restarted.
                 let share = min(1, max(0, (entry.waitedTime - last.waited) / span))
                 let idle = min(free, span) * share
                 entry.idleTime += idle
@@ -1920,7 +1931,7 @@ public actor Scheduler {
     /// activity, so its utilization is the host's own and not this
     /// gateway's share of it.
     private func noteSlots(busy: Double, offered: Double, at: Date, for id: String) {
-        guard var entry = entries[id] else { return }
+        guard var entry = entries[id], !entry.paid else { return }
         if let last = entry.slotSample {
             guard at > last.at else { return }
             let busied = busy - last.busy, offers = offered - last.offered

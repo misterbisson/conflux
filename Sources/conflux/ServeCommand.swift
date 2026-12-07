@@ -56,9 +56,10 @@ enum ServeCommand {
                               "default"), so two nodes can run on one Mac
       --endpoints FILE        paid, OpenAI-compatible endpoints, as JSON (see
                               docs/running.md). Each request to one costs
-                              money, and a paid model answers only its exact
-                              ID. Each endpoint's key goes in a key_file only
-                              you can read (chmod 600).
+                              money. A paid model answers as a backstop unless
+                              its "answers" says any or asked, and its exact
+                              ID always reaches it. Each endpoint's key goes
+                              in a key_file only you can read (chmod 600).
 
     Arguments after -- go to llama-server, with --runtime llama-server.
     """
@@ -253,8 +254,12 @@ enum ServeCommand {
         if let log = node.logURL { say("llama.cpp log: \(log.path)") }
         for endpoint in settings.endpoints {
             say("paid endpoint \(endpoint.name): \(endpoint.requestsPerMinute) requests a minute, "
-                + "\(endpoint.requestsPerDay) a day; reached only by "
-                + endpoint.models.map { "\(endpoint.name)/\($0.upstreamID)" }.joined(separator: ", "))
+                + "\(endpoint.requestsPerDay) a day")
+            for model in endpoint.models {
+                say("  \(endpoint.name)/\(model.upstreamID): "
+                    + (model.tags.isEmpty ? "no tags" : "tagged \(model.tags.joined(separator: ", "))")
+                    + ", answering \(model.answers.summary)")
+            }
         }
         if let events = node.events { say("mesh log: \(events.url.path), or conflux log") }
         if !settings.peers.isEmpty {

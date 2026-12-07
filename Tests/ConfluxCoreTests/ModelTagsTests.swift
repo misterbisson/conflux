@@ -92,6 +92,32 @@ import Testing
         #expect(!needs("any+unfiltered+editorial")!.accepts(model(filter: true, tags: ["editorial"])))
     }
 
+    /// `local`: a fact, met by every model on the owner's devices,
+    /// backstops included, and never by a remote endpoint, paid or not.
+    @Test func localIsAFactNoRemoteModelMeets() {
+        #expect(needs("any+local") == ModelChoice.Needs(local: true))
+        #expect(needs("any-vision+local") == ModelChoice.Needs(vision: true, local: true))
+        #expect(needs("any+local")?.name == "any+local")
+        #expect(needs("any-vision+local")?.name == "any+vision+local")
+        #expect(needs("any+image-description+local")?.name == "any+local+image-description")
+        for name in ["any+local", "any+vision+local", "any+local+image-description"] {
+            #expect(needs(name).flatMap { needs($0.name) } == needs(name), "\(name)")
+        }
+        let own = model(tags: ["image-description"])
+        var remote = own
+        remote.remote = true
+        remote.paid = true
+        #expect(needs("any+local+image-description")!.accepts(own))
+        #expect(needs("any+local")!.accepts(model(answers: .backstop)))
+        #expect(!needs("any+local")!.accepts(remote))
+        #expect(!needs("any+local+image-description")!.accepts(remote))
+        #expect(needs("any+image-description")!.accepts(remote))
+        // Reserved: it can't be a tag of the owner's own, and one saved
+        // before stops matching as a tag.
+        #expect(ModelTag.problem(withCustom: "local") != nil)
+        #expect(ModelLabels(tags: ["local", "writing"]).tags == ["writing"])
+    }
+
     // MARK: Labels
 
     @Test func imageTagsOnlyOnAModelThatReadsImages() {
