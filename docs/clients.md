@@ -430,9 +430,9 @@ take ([Send a deadline](#send-a-deadline)).
 
 > **Status: partly built** ([design.md](design.md#paid-endpoints)). Paid
 > models answer as their owner sets them, a backstop by default, with
-> `Conflux-Backstop`, and `any+local` keeps a request off them. Groups,
-> spend in `/health`, and endpoints shared with the owner's other devices
-> are planned.
+> `Conflux-Backstop`, and `any+local` keeps a request off them, on the
+> owner's other devices' gateways too when the owner shares an endpoint
+> with them. Groups and spend in `/health` are planned.
 
 The mesh's owner can add a paid, OpenAI-compatible API, such as Amazon
 Bedrock or OpenRouter, and decides how each of its models answers, as for

@@ -52,8 +52,10 @@ public struct Endpoint: Sendable, Equatable, Codable, Identifiable {
     /// How many requests each of its models runs at once. Nil works it out
     /// from the rate and the model's typical time.
     public var slots: Int?
-    /// Only this Mac's gateway uses it. Sharing with the owner's other
-    /// devices comes later, so this is always true for now.
+    /// Only this Mac's gateway uses it, as it does unless its owner shares
+    /// it. Shared, it's one more host this Mac serves its peers' gateways,
+    /// which send it requests that this Mac forwards: the key stays here,
+    /// and its limits count every gateway's requests together.
     public var thisMacOnly: Bool
     /// Whether requests carry a bearer key. A custom endpoint, such as a
     /// proxy on loopback, may take none.
@@ -78,6 +80,12 @@ public struct Endpoint: Sendable, Equatable, Codable, Identifiable {
         self.usesKey = usesKey
         self.keyFile = keyFile
         self.models = models
+    }
+
+    /// Shared with the owner's other devices: the opposite of `thisMacOnly`.
+    public var shared: Bool {
+        get { !thisMacOnly }
+        set { thisMacOnly = !newValue }
     }
 
     // MARK: Presets
@@ -148,7 +156,6 @@ public struct Endpoint: Sendable, Equatable, Codable, Identifiable {
         if requestsPerMinute < 1 { return "\(name): set a rate of at least one request a minute" }
         if requestsPerDay < 1 { return "\(name): set a daily cap of at least one request" }
         if let slots, slots < 1 { return "\(name): set at least one slot, or none to work them out" }
-        if !thisMacOnly { return "\(name): sharing an endpoint with other devices isn't built yet" }
         var seen: Set<String> = []
         for model in models {
             if model.upstreamID.trimmingCharacters(in: .whitespaces).isEmpty { return "\(name): a model has no ID" }

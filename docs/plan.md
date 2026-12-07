@@ -534,13 +534,27 @@ loopback in front of a proxy included.
    *Done when:* a run's requests and tokens in `/health` match the provider's
    own count for it.
 
-4. **Sharing with my devices.** The endpoint as one more host in
-   `/conflux/0/host`, with `paid` on its model, forwarded from the Mac that
-   holds the key, its limits counted there for every gateway.
+4. **Sharing with my devices.** *Built*
+   ([design.md](design.md#this-mac-only-or-shared)). The endpoint as one
+   more host in `/conflux/0/host`, with `paid` on its model, forwarded from
+   the Mac that holds the key, its limits counted there for every gateway.
+   Each endpoint is this Mac only unless its owner turns on **Share with my
+   devices**, as the design already said. A limited host says so to every
+   gateway, in its status and on the answer that found it used, so each
+   waits or answers `429` as this Mac's does, and none counts it at fault.
 
    *Done when:* a peer's gateway sends a request to an endpoint another Mac
    shares, as its backstop, the key stays on that Mac, and both gateways
    together stay inside its rate and cap.
+
+   *Where it stands:* each of these is shown by tests with in-process
+   peers, a host service on loopback and a stand-in endpoint: a peer's
+   gateway backstopping onto the shared endpoint; no key in anything the
+   peer receives, even from an endpoint that echoes it; two gateways held
+   to the rate, `n` choices included, and to the daily cap; and `local`
+   never reaching it, through the gateway or sent to the host directly.
+   *Left*: the same between real devices over iroh, which waits for the
+   owner, since each request costs money.
 
 **Done when:** a batch run against a mesh with a paid backstop gets every
 request answered that the mesh declines or can't finish in time, sends the

@@ -24,7 +24,8 @@ struct EndpointsSection: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(endpoint.name).font(.body.monospaced())
                             Text("\(endpoint.preset.title), \(endpoint.requestsPerMinute) a minute, "
-                                 + "\(endpoint.requestsPerDay) a day, this Mac only")
+                                 + "\(endpoint.requestsPerDay) a day, "
+                                 + (endpoint.shared ? "shared with your devices" : "this Mac only"))
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
@@ -155,6 +156,16 @@ struct EndpointEditor: View {
                         requests are used, the gateway waits, sends the request elsewhere, or answers 429 with \
                         Retry-After. The day starts at midnight. A request for several choices counts as \
                         that many.
+                        """)
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Section("Sharing") {
+                    Toggle("Share with my devices", isOn: $endpoint.shared)
+                    Text("""
+                        Your other devices' gateways can send its models requests, as they do your own models. \
+                        This Mac forwards them, so the key stays here, and counts them in the limits above with \
+                        its own. Another Mac that adds the same account and shares it has limits of its own, so \
+                        together they can spend twice as much.
                         """)
                         .font(.caption).foregroundStyle(.secondary)
                 }

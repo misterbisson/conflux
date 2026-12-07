@@ -246,7 +246,7 @@ A gateway can also send requests to a paid, OpenAI-compatible API: Amazon
 Bedrock through its Mantle endpoint, OpenRouter, or any URL, such as a
 proxy you run on loopback ([design.md](design.md#paid-endpoints)). **Every
 request to one leaves this Mac and costs money.** Only this Mac's gateway
-uses it, for now.
+uses it, unless you [share it with your devices](#sharing-an-endpoint-with-your-devices).
 
 Each paid model has the same **Answers** setting as the mesh's own models,
 set beside its tags:
@@ -333,7 +333,33 @@ What a preset fills in may be left out: a Bedrock endpoint's `url` and
 `content_filter`, which is true unless you say otherwise, since most
 providers moderate, and `answers`, `backstop` unless you say `any` or
 `asked`. `slots` sets an endpoint's slots, and `fields` its
-fields, in full.
+fields, in full. `"this_mac_only": false` shares it with your devices.
+
+#### Sharing an endpoint with your devices
+
+Each endpoint is **This Mac only** unless you turn on **Share with my
+devices** in its editor. Shared, your other devices' gateways can send its
+models requests, as they send your models' ([design.md](design.md#this-mac-only-or-shared)):
+
+- **The key stays on this Mac.** Their requests come to this Mac over the
+  mesh, and this Mac sends them on. Nothing your devices receive holds the
+  key, even an answer that echoes it.
+- **One set of limits.** The requests a minute and a day count every
+  gateway's requests together, this Mac's and your devices', `n` choices as
+  `n`. When they're used, every gateway waits for the next allowed request,
+  sends the request elsewhere, or answers `429` with `Retry-After`, and
+  none counts the endpoint as failing.
+- **The same settings everywhere.** Its models answer as you set them, a
+  backstop by default, never for `local`, and show `paid` in each gateway's
+  `/v1/models`.
+- **While this Mac serves.** A shared endpoint is served while this Mac runs
+  its gateway and the mesh. Sharing it, or no longer, changes nothing else:
+  the self-check isn't run again, and requests running finish.
+
+Another Mac that adds the same account and shares it is another endpoint,
+with limits of its own, so together the two can spend twice as much. An
+iPad runs no gateway, so it neither adds an endpoint nor sends one requests:
+endpoints on an iPad are left for later.
 
 ## Pointing a client at it
 

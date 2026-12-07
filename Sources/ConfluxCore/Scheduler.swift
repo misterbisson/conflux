@@ -1240,9 +1240,15 @@ public actor Scheduler {
         guard let entry = entries[hostID], let model = entry.model else {
             return .unavailable(retryAfter: 30, message: "this device isn't serving a model")
         }
-        if let refusal = Self.backstopRefusal(model, mark: backstop, body: body) {
+        if let refusal = Self.backstopRefusal(model, mark: backstop, body: body) ?? Self.localRefusal(model, body: body) {
             // Not counted as a decline (`DeclineCounts`).
             return .rejected(refusal, model: model)
+        }
+        /// How long until it takes work again: when its limit lifts, for a
+        /// paid endpoint out of requests.
+        func retryAfter(_ otherwise: Int) -> Int {
+            guard let until = entries[hostID]?.limitedUntil else { return otherwise }
+            return max(1, Int(until.timeIntervalSinceNow.rounded(.up)))
         }
         var lease: Lease
         if entry.free > 0 {
@@ -1263,12 +1269,14 @@ public actor Scheduler {
                     // without counting this host as not answering. Its
                     // status said so already, but a gateway can send before
                     // that reaches it.
-                    return .busy(retryAfter: 30)
+                    return .busy(retryAfter: retryAfter(30))
                 default:
                     return .unavailable(retryAfter: 30, message: entry.state.detail ?? "this device isn't taking work")
                 }
             }
-            guard prefetch, let held = await hold(hostID, size: size, deadline: deadline, remaining: remaining) else {
+            // Never held for a paid host: it's sent nothing ahead.
+            guard prefetch, !model.paid,
+                  let held = await hold(hostID, size: size, deadline: deadline, remaining: remaining) else {
                 if Task.isCancelled { return .cancelled }
                 return .busy(retryAfter: estimateWait(ModelChoice(options: [.exact(model.id)])))
             }
@@ -1284,7 +1292,10 @@ public actor Scheduler {
             return (200..<300).contains(reply.status) ? .completed(reply, model: model)
                 : .rejected(reply, model: model)
         case .failure(.busy):
-            return .busy(retryAfter: 1)
+            // A paid endpoint out of requests says so as busy: its state now,
+            // so the answer's slots and the next status say it's limited.
+            await read(hostID)
+            return .busy(retryAfter: retryAfter(1))
         case .failure(.cancelled):
             return .cancelled
         case .failure(.unavailable(let why)):
@@ -1310,6 +1321,19 @@ public actor Scheduler {
         let message = "\(model.id) answers as a backstop: name it by its exact ID, or send the request "
             + "through a gateway that knows backstops"
         return HostReply(status: 400, body: ChatCompletionResult.error(message, code: "backstop_only"),
+                         model: model, retryElsewhere: true)
+    }
+
+    /// A remote model's refusal of a request whose body asks for `local`,
+    /// from a peer's gateway: the gateway never sends one, and the host
+    /// keeps the rule too, whatever sent it. The refusal is `unsuitable`,
+    /// so the gateway tries another host, and it costs nothing.
+    static func localRefusal(_ model: ModelInfo, body: Data) -> HostReply? {
+        guard model.remote,
+              let named = (try? JSONSerialization.jsonObject(with: body) as? [String: Any])?["model"] as? String,
+              let needs = ModelChoice.Needs(named), needs.local else { return nil }
+        let message = "\(model.id) is a remote model, and the request asks for local"
+        return HostReply(status: 400, body: ChatCompletionResult.error(message, code: "local_only"),
                          model: model, retryElsewhere: true)
     }
 
@@ -1896,6 +1920,16 @@ public actor Scheduler {
         }
         account() // Its free and slot time, up to now.
         return (hostSnapshot(hostID, since: Date().addingTimeInterval(-600)), generations[hostID, default: 0])
+    }
+
+    /// Until when one of this node's hosts takes no request, and why, when
+    /// it's limited: a paid endpoint out of requests for the minute or the
+    /// day, or whose provider said it's busy. Peers' gateways hear it in the
+    /// host's status, so they wait for it as this gateway does.
+    func limit(of hostID: String) -> (until: Date, reason: String)? {
+        guard let entry = entries[hostID], entry.limitedUntil != nil,
+              case .limited(let until, let reason) = entry.availability else { return nil }
+        return (until, reason)
     }
 
     private func stopWatching(_ id: UUID) {
