@@ -152,13 +152,14 @@ struct EndpointEditor: View {
                     Text("""
                         Both limits are required: every request costs money. When the minute's or the day's \
                         requests are used, the gateway waits, sends the request elsewhere, or answers 429 with \
-                        Retry-After. The day starts at midnight.
+                        Retry-After. The day starts at midnight. A request for several choices counts as \
+                        that many.
                         """)
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Section("Fields added to every request") {
                     TextEditor(text: $fieldsText).font(.caption.monospaced()).frame(minHeight: 60)
-                    Text("A JSON object. A request's own fields are kept; model becomes the model's ID upstream.")
+                    Text("A JSON object. These replace a request's own; model becomes the model's ID upstream.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Section("Models") {

@@ -1153,8 +1153,12 @@ It's still treated as paid: conflux can't tell what the proxy spends.
   route.
 - **Fields added to every request** are how presets differ, so a preset
   needs no code of its own: `service_tier` for Bedrock, `provider` for
-  OpenRouter, anything for a custom endpoint. A request's own fields are
-  kept, except `model`, which becomes the model's ID upstream.
+  OpenRouter, anything for a custom endpoint. The owner chooses what the
+  endpoint costs, so its fields win over a request's own: a request can't
+  change the `service_tier` or OpenRouter's `provider` settings the owner
+  set. A request's other fields are kept, as are the keys the owner didn't
+  set in an object such as `provider`. `model` becomes the model's ID
+  upstream.
 - **The owner enables each model** the endpoint offers, never a model a
   request names. Providers moderate different content, and a request
   shouldn't reach a model just because the provider offers it. Each enabled
@@ -1208,6 +1212,9 @@ by the owner when the endpoint is added, and changed whenever they like.
 There's no unlimited setting, since the first request already costs money. A request's cost
 depends on its tokens, but a count of requests is known before a request
 runs, needs no prices, and can't be overshot by requests already running.
+A request for `n` choices is billed as `n` completions, so it counts as `n`
+requests, and one asking for more than a minute's or a day's requests is
+answered `400` with `too_many_choices`.
 
 - **The rate** is a token bucket that fills at that many requests a minute
   and holds at most a minute's worth. An empty bucket makes the host busy,
@@ -1303,8 +1310,9 @@ Step 1 of [the plan](plan.md#paid-endpoints):
   whether it takes a key, and its enabled models. `conflux serve` reads the
   same from `--endpoints <file>`, where a preset fills in what's left out.
 - **An `EndpointHost` for each enabled model**, on the Mac only. It replaces
-  `model`, merges the endpoint's fields under the request's own, objects
-  included, so a request's `provider` keeps `require_parameters`, sends the
+  `model`, merges the endpoint's fields over the request's own, objects
+  included, so a request's `provider` keeps its own keys and can't undo the
+  owner's `require_parameters`, sends the
   key as a bearer token, and times the call out at what's left of the
   deadline. It maps answers as the table above says, and reports its model
   `paid` and `remote`, with no hardware.

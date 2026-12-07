@@ -6,8 +6,9 @@ import Foundation
 /// (docs/design.md, *Limits*).
 ///
 /// A count of requests is known before a request runs, needs no prices,
-/// and can't be overshot by requests already running. The clock is passed
-/// in, so tests can move it.
+/// and can't be overshot by requests already running. A request that asks
+/// for `n` choices is billed as `n` completions, so it counts as `n`
+/// requests. The clock is passed in, so tests can move it.
 public struct RequestBudget: Sendable, Equatable {
     public let perMinute: Int
     public let perDay: Int
@@ -46,30 +47,31 @@ public struct RequestBudget: Sendable, Equatable {
         self.used = used
     }
 
-    /// Whether a request may be sent now, without taking it.
-    public func check(at now: Date) -> Decision {
+    /// Whether `count` requests may be sent now, without taking them.
+    public func check(_ count: Int = 1, at now: Date) -> Decision {
         var copy = self
         copy.advance(to: now)
-        return copy.decision(at: now)
+        return copy.decision(count, at: now)
     }
 
-    /// Takes a request if one is allowed, and says whether it was.
-    public mutating func take(at now: Date) -> Decision {
+    /// Takes `count` requests if they're allowed, and says whether they were.
+    public mutating func take(_ count: Int = 1, at now: Date) -> Decision {
         advance(to: now)
-        let decision = decision(at: now)
+        let decision = decision(count, at: now)
         if decision == .allowed {
-            tokens -= 1
-            used += 1
+            tokens -= Double(count)
+            used += count
         }
         return decision
     }
 
-    private func decision(at now: Date) -> Decision {
-        if used >= perDay {
+    private func decision(_ count: Int, at now: Date) -> Decision {
+        let count = max(1, count)
+        if used + count > perDay {
             return .daily(until: calendar.date(byAdding: .day, value: 1, to: day) ?? day.addingTimeInterval(86400))
         }
-        if tokens < 1 {
-            return .rate(until: now.addingTimeInterval((1 - tokens) * 60 / Double(perMinute)))
+        if tokens < Double(count) {
+            return .rate(until: now.addingTimeInterval((Double(count) - tokens) * 60 / Double(perMinute)))
         }
         return .allowed
     }
@@ -118,17 +120,30 @@ public final class EndpointLimits: @unchecked Sendable {
         lock.withLock { limit(budget.check(at: clock())) }
     }
 
-    /// Takes a request: nil when it was taken, otherwise until when none
-    /// may be sent, and why.
-    public func take() -> (until: Date, reason: String)? {
+    /// Takes `count` requests: nil when they were taken, otherwise until
+    /// when they may not be sent, and why.
+    public func take(_ count: Int = 1) -> (until: Date, reason: String)? {
         let now = clock()
         let (limited, used, day) = lock.withLock { () -> ((until: Date, reason: String)?, Int, Date) in
-            if let limited = limit(budget.check(at: now)) { return (limited, budget.used, budget.day) }
-            _ = budget.take(at: now)
+            if let limited = limit(budget.check(count, at: now)) { return (limited, budget.used, budget.day) }
+            _ = budget.take(count, at: now)
             return (nil, budget.used, budget.day)
         }
         if limited == nil { usage?.record(used, by: endpointID, on: day) }
         return limited
+    }
+
+    /// Why `count` requests at once can never be sent, or nil when they can.
+    public func refusal(_ count: Int) -> String? {
+        lock.withLock {
+            if count > budget.perDay {
+                return "asks for \(count) choices, more than the \(budget.perDay) requests a day this endpoint allows"
+            }
+            if count > budget.perMinute {
+                return "asks for \(count) choices, more than the \(budget.perMinute) requests a minute this endpoint allows"
+            }
+            return nil
+        }
     }
 
     private func limit(_ decision: RequestBudget.Decision) -> (until: Date, reason: String)? {
