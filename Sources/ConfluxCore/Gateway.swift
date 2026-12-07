@@ -95,7 +95,7 @@ public final class Gateway: Sendable {
                 // which answers none of `any` until no other model can.
                 "only_when_asked": entry.model.answers.heldBack,
                 // Costs its owner money, and sends the request off their
-                // devices: reached only by its exact ID, for now.
+                // devices: never sent ahead or hedged, and never `local`.
                 "paid": entry.model.paid,
                 "remote": entry.model.remote,
                 "fingerprint": entry.model.fingerprint,

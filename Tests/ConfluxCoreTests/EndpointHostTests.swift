@@ -596,7 +596,203 @@ func errorCode(_ reply: HostReply) -> String? { (json(reply.body)["error"] as? [
         #expect(upstream.requests.count == 1)
     }
 
-    @Test func anyAndTagsNeverReachAPaidModel() async throws {
+    // MARK: Answers
+
+    /// A request for image descriptions, with an image, as a client sends it.
+    static func describe(_ model: String) -> Data {
+        chatBody(model: model, extra: ["messages": [["role": "user", "content": [
+            ["type": "text", "text": "what's this?"],
+            ["type": "image_url", "image_url": ["url": "data:image/png;base64,iVBORw0KGgo="]],
+        ]]]])
+    }
+
+    static let declinesContent: @Sendable (Int) async throws -> HostReply = { _ in
+        HostReply(status: 400, body: ChatCompletionResult.error("declined", code: "content_filter"),
+                  retryElsewhere: true)
+    }
+
+    /// A model on the owner's devices tagged for image descriptions, as
+    /// Apple's model is, that declines what it's sent.
+    static func declining() -> FakeHost {
+        let host = FakeHost(id: "local", model: "on-device", capabilities: [.text, .vision], behavior: declinesContent)
+        host.label(tags: ["image-description"])
+        return host
+    }
+
+    static func post(_ gateway: Gateway, _ body: Data) async -> HTTPResponse {
+        await gateway.handle(HTTPRequest(method: "POST", path: "/v1/chat/completions",
+                                         headers: [("Authorization", "Bearer t")], body: body))
+    }
+
+    @Test func aPaidModelIsABackstopUnlessItsOwnerSaysOtherwise() throws {
+        let model = EndpointModel(upstreamID: "up-model")
+        #expect(model.answers == .backstop)
+        #expect(model.info(endpoint: "paid").answers == .backstop)
+        // Saved before the setting, or written without it: a backstop.
+        let old = Data(#"{"id": "up-model", "tags": ["image-description"]}"#.utf8)
+        #expect(try JSONDecoder().decode(EndpointModel.self, from: old).answers == .backstop)
+        let any = Data(#"{"id": "up-model", "answers": "any"}"#.utf8)
+        #expect(try JSONDecoder().decode(EndpointModel.self, from: any).answers == .any)
+        // A value it doesn't know is refused, not guessed at.
+        let unknown = Data(#"{"id": "up-model", "answers": "always"}"#.utf8)
+        #expect(throws: DecodingError.self) { try JSONDecoder().decode(EndpointModel.self, from: unknown) }
+        var asked = model
+        asked.answers = .asked
+        #expect(try JSONDecoder().decode(EndpointModel.self, from: JSONEncoder().encode(asked)) == asked)
+    }
+
+    /// Each self-check is paid for: when a model answers changes nothing it
+    /// checks, so changing it, or upgrading to a version that has it,
+    /// doesn't run the check again.
+    @Test func answersDoesntChangeWhatTheSelfCheckRemembers() throws {
+        let endpoint = testEndpoint("http://127.0.0.1:1/v1/chat/completions")
+        let model = endpoint.models[0]
+        var open = model
+        open.answers = .any
+        #expect(EndpointChecks.hash(endpoint, model, key: nil) == EndpointChecks.hash(endpoint, open, key: nil))
+        // The same as the settings hashed before `answers`.
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        var before = try #require(try JSONSerialization.jsonObject(with: encoder.encode(model)) as? [String: Any])
+        #expect(before.removeValue(forKey: "answers") as? String == "backstop")
+        let checked = try JSONSerialization.jsonObject(with: {
+            let check = JSONEncoder()
+            check.userInfo[EndpointModel.forSelfCheck] = true
+            return try check.encode(model)
+        }()) as? [String: Any]
+        #expect(checked.map { NSDictionary(dictionary: $0) } == NSDictionary(dictionary: before))
+        // What it checks still counts.
+        var renamed = model
+        renamed.upstreamID = "other-model"
+        #expect(EndpointChecks.hash(endpoint, model, key: nil) != EndpointChecks.hash(endpoint, renamed, key: nil))
+    }
+
+    /// The first use: images the model on the owner's devices declines go
+    /// to a cheap vision model upstream, saying why.
+    @Test func whatTheMeshDeclinesGoesToThePaidBackstop() async throws {
+        let upstream = try await Upstream.start()
+        defer { upstream.stop() }
+        let paid = testHost(testEndpoint(upstream.url))
+        let local = Self.declining()
+        let scheduler = await Scheduler.with([local])
+        await scheduler.add(paid)
+        await paid.start()
+        await scheduler.refresh()
+        let gateway = Gateway(scheduler: scheduler, token: "t")
+
+        let response = await Self.post(gateway, Self.describe("any+image-description"))
+        #expect(response.status == 200)
+        #expect(response.header(ContractHeader.backstop) == "declined")
+        #expect(json(response.body)["model"] as? String == "paid/up-model")
+        #expect(local.callCount == 1)
+        #expect(upstream.requests.count == 1)
+        // Sent upstream as the model's own ID, not the alias.
+        #expect(json(try #require(upstream.requests.first).body)["model"] as? String == "up-model")
+        #expect(await scheduler.snapshot().backstop == BackstopCounts(declined: 1))
+    }
+
+    @Test func localNeverReachesAPaidModel() async throws {
+        let upstream = try await Upstream.start()
+        defer { upstream.stop() }
+        let paid = testHost(testEndpoint(upstream.url))
+        let local = Self.declining()
+        let scheduler = await Scheduler.with([local])
+        await scheduler.add(paid)
+        await paid.start()
+        await scheduler.refresh()
+        let gateway = Gateway(scheduler: scheduler, token: "t")
+
+        // The mesh's refusal, not the backstop.
+        let response = await Self.post(gateway, Self.describe("any+image-description+local"))
+        #expect(response.status == 400)
+        #expect((json(response.body)["error"] as? [String: Any])?["code"] as? String == "content_filter")
+        #expect(response.header(ContractHeader.backstop) == nil)
+        #expect(local.callCount == 1)
+
+        // Nor whatever its owner sets it to answer, alone in the mesh.
+        let anyPaid = testHost(testEndpoint(upstream.url, name: "open", models: [EndpointModel(
+            upstreamID: "up-model", capabilities: [.text, .vision], tags: ["image-description"], answers: .any)]))
+        let alone = Scheduler()
+        await alone.add(anyPaid)
+        await anyPaid.start()
+        await alone.refresh()
+        let info = try #require(await anyPaid.model)
+        for name in ["any+local", "any-vision+local", "any+image-description+local"] {
+            #expect(ModelChoice(model: name, preference: nil).rank(info) == nil, "\(name) accepts a paid model")
+            let outcome = await alone.submit(chatBody(model: name), choice: ModelChoice(model: name, preference: nil),
+                                             deadline: Date().addingTimeInterval(3), key: nil)
+            if case .completed = outcome { Issue.record("\(name) reached the paid model") }
+        }
+        #expect(upstream.requests.isEmpty)
+        // Its exact ID still reaches it.
+        guard case .completed(_, let exact) = await alone.submit(
+            chatBody(model: "open/up-model"), choice: ModelChoice(model: "open/up-model", preference: nil),
+            deadline: nil, key: nil)
+        else { Issue.record("exact ID not answered"); return }
+        #expect(exact.id == "open/up-model")
+    }
+
+    @Test func aPaidModelSetToAnswerAnyTakesAnyAsTheMeshsModelsDo() async throws {
+        let upstream = try await Upstream.start()
+        defer { upstream.stop() }
+        let paid = testHost(testEndpoint(upstream.url, models: [EndpointModel(
+            upstreamID: "up-model", capabilities: [.text, .vision], tags: ["image-description"], answers: .any)]))
+        let scheduler = Scheduler()
+        await scheduler.add(paid)
+        await paid.start()
+        await scheduler.refresh()
+        let gateway = Gateway(scheduler: scheduler, token: "t")
+        for body in [chatBody(model: "any"), Self.describe("any-vision"), Self.describe("any+image-description")] {
+            let response = await Self.post(gateway, body)
+            #expect(response.status == 200)
+            #expect(json(response.body)["model"] as? String == "paid/up-model")
+            // Not a backstop: nothing to say why.
+            #expect(response.header(ContractHeader.backstop) == nil)
+        }
+        #expect(upstream.requests.count == 3)
+
+        // Beside a model on the owner's devices, it's one more host: the
+        // quicker takes the request.
+        let local = FakeHost(id: "local", model: "on-device", behavior: FakeHost.reply(after: 0))
+        await scheduler.add(local)
+        await scheduler.setTypical(5, for: paid.id)
+        await scheduler.setTypical(0.1, for: "local")
+        guard case .completed(_, let model) = await scheduler.submit(
+            chatBody(model: "any"), choice: ModelChoice(model: "any", preference: nil), deadline: nil, key: nil)
+        else { Issue.record("any not answered"); return }
+        #expect(model.id == "on-device")
+        await scheduler.setTypical(0.1, for: paid.id)
+        await scheduler.setTypical(5, for: "local")
+        guard case .completed(_, let quicker) = await scheduler.submit(
+            chatBody(model: "any"), choice: ModelChoice(model: "any", preference: nil), deadline: nil, key: nil)
+        else { Issue.record("any not answered"); return }
+        #expect(quicker.id == "paid/up-model")
+    }
+
+    @Test func aPaidModelSetToAnswerWhenAskedTakesItsTagsButNotAny() async throws {
+        let upstream = try await Upstream.start()
+        defer { upstream.stop() }
+        let paid = testHost(testEndpoint(upstream.url, models: [EndpointModel(
+            upstreamID: "up-model", capabilities: [.text, .vision], tags: ["image-description"], answers: .asked)]))
+        let scheduler = Scheduler()
+        await scheduler.add(paid)
+        await paid.start()
+        await scheduler.refresh()
+        let any = await scheduler.submit(chatBody(model: "any"), choice: ModelChoice(model: "any", preference: nil),
+                                         deadline: Date().addingTimeInterval(3), key: nil)
+        if case .completed = any { Issue.record("any reached a paid model set to answer when asked") }
+        #expect(upstream.requests.isEmpty)
+        let tag = await scheduler.submit(Self.describe("any+image-description"),
+                                         choice: ModelChoice(model: "any+image-description", preference: nil),
+                                         deadline: nil, key: nil)
+        guard case .completed(let reply, _) = tag else { Issue.record("\(tag)"); return }
+        #expect(reply.backstop == nil)
+        #expect(upstream.requests.count == 1)
+    }
+
+    /// The rule every backstop keeps: a gateway from before backstops would
+    /// send it a request for its tag first, at the owner's cost.
+    @Test func aPaidBackstopDeclinesARequestNoGatewayMarkedForIt() async throws {
         let upstream = try await Upstream.start()
         defer { upstream.stop() }
         let paid = testHost(testEndpoint(upstream.url))
@@ -604,26 +800,127 @@ func errorCode(_ reply: HostReply) -> String? { (json(reply.body)["error"] as? [
         await scheduler.add(paid)
         await paid.start()
         await scheduler.refresh()
-        let info = try #require(await paid.model)
-        for name in ["any", "any-vision", "any+image-description", "any-unfiltered", "any+context-4k"] {
-            #expect(ModelChoice(model: name, preference: nil).rank(info) == nil, "\(name) accepts a paid model")
-            let outcome = await scheduler.submit(chatBody(model: name), choice: ModelChoice(model: name, preference: nil),
-                                                 deadline: Date().addingTimeInterval(3), key: nil)
-            if case .completed = outcome { Issue.record("\(name) reached the paid model") }
+        let deadline = Date().addingTimeInterval(10)
+
+        let unmarked = await scheduler.run(Self.describe("any+image-description"), onHost: paid.id, deadline: deadline)
+        guard case .rejected(let refusal, _) = unmarked else { Issue.record("\(unmarked)"); return }
+        #expect(errorCode(refusal) == "backstop_only")
+        #expect(refusal.retryElsewhere)
+        #expect(upstream.requests.isEmpty)
+        // Not counted as the model declining.
+        #expect(await scheduler.snapshot().declined.total == 0)
+
+        // Marked, by a gateway that knows backstops, it runs.
+        let marked = await scheduler.run(Self.describe("any+image-description"), onHost: paid.id, deadline: deadline,
+                                         backstop: .declined)
+        guard case .completed = marked else { Issue.record("\(marked)"); return }
+        // So does a request naming it exactly.
+        let named = await scheduler.run(Self.describe("paid/up-model"), onHost: paid.id, deadline: deadline)
+        guard case .completed = named else { Issue.record("\(named)"); return }
+        #expect(upstream.requests.count == 2)
+    }
+
+    /// A request that says nothing of how long it can wait waits for the
+    /// mesh, however long, and never costs money for it.
+    @Test func withNoDeadlineNothingOverflowsToAPaidBackstop() async throws {
+        let upstream = try await Upstream.start()
+        defer { upstream.stop() }
+        let paid = testHost(testEndpoint(upstream.url))
+        let gate = Gate()
+        let local = FakeHost(id: "local", model: "on-device", capabilities: [.text, .vision], behavior: gate.reply())
+        local.label(tags: ["image-description"])
+        let scheduler = await Scheduler.with([local])
+        await scheduler.add(paid)
+        await paid.start()
+        await scheduler.refresh()
+        await scheduler.setTypical(30, for: "local")
+        let choice = ModelChoice(model: "any+image-description", preference: nil)
+        let body = Self.describe("any+image-description")
+        let first = Task { await scheduler.submit(body, choice: choice, deadline: nil, key: nil) }
+        #expect(await eventually { local.callCount == 1 })
+        let second = Task { await scheduler.submit(body, choice: choice, deadline: nil, key: nil) }
+        #expect(await eventually { await scheduler.snapshot().queued == 1 })
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(upstream.requests.isEmpty)
+        await gate.release()
+        for task in [first, second] {
+            guard case .completed(let reply, let model) = await task.value else { Issue.record("not answered"); continue }
+            #expect(model.id == "on-device" && reply.backstop == nil)
         }
         #expect(upstream.requests.isEmpty)
-        // A local model takes them; the paid one only its exact ID.
-        let local = FakeHost(id: "local", capabilities: [.text, .vision])
-        await scheduler.add(local)
-        guard case .completed(_, let model) = await scheduler.submit(
-            chatBody(model: "any"), choice: ModelChoice(model: "any", preference: nil), deadline: nil, key: nil)
-        else { Issue.record("any not answered"); return }
-        #expect(model.id == "model-a")
-        guard case .completed(_, let exact) = await scheduler.submit(
-            chatBody(), choice: ModelChoice(model: "paid/up-model", preference: nil), deadline: nil, key: nil)
-        else { Issue.record("exact ID not answered"); return }
-        #expect(exact.id == "paid/up-model" && exact.fingerprint.hasPrefix("remote:"))
+
+        // With a deadline the mesh can't meet, it does: that's what the
+        // backstop is for.
+        let gate2 = Gate()
+        local.behavior = gate2.reply()
+        await scheduler.setTypical(30, for: "local")
+        let third = Task { await scheduler.submit(body, choice: choice, deadline: nil, key: nil) }
+        #expect(await eventually { local.callCount == 3 })
+        let hurried = await scheduler.submit(body, choice: choice, deadline: Date().addingTimeInterval(5), key: nil)
+        guard case .completed(let reply, let model) = hurried else { Issue.record("\(hurried)"); return }
+        #expect(model.id == "paid/up-model" && reply.backstop == .deadline)
+        await gate2.release()
+        _ = await third.value
         #expect(upstream.requests.count == 1)
+    }
+
+    /// A hedged copy is billed whether or not it wins, so none goes to a
+    /// paid host, even one set to answer any request.
+    @Test func noHedgedCopyGoesToAPaidHost() async throws {
+        let upstream = try await Upstream.start()
+        defer { upstream.stop() }
+        let paid = testHost(testEndpoint(upstream.url, models: [EndpointModel(
+            upstreamID: "up-model", capabilities: [.text, .vision], answers: .any)]))
+        let slow = FakeHost(id: "slow", model: "on-device", behavior: FakeHost.reply(after: 2))
+        let scheduler = await Scheduler.with([slow])
+        await scheduler.add(paid)
+        await paid.start()
+        await scheduler.refresh()
+        // The slow host looks quick, so it's chosen, then straggles while
+        // the paid one sits idle.
+        await scheduler.setTypical(0.1, for: "slow")
+        await scheduler.setTypical(1, for: paid.id)
+        let outcome = await scheduler.submit(chatBody(model: "any"), choice: ModelChoice(model: "any", preference: nil),
+                                             deadline: Date().addingTimeInterval(60), key: nil)
+        guard case .completed(_, let model) = outcome else { Issue.record("\(outcome)"); return }
+        #expect(model.id == "on-device")
+        #expect(await scheduler.snapshot().hedged == 0)
+        #expect(upstream.requests.isEmpty)
+    }
+
+    /// A paid host's slots aren't the owner's devices' capacity: busy or
+    /// free, they leave the mesh's utilization and idle-with-work alone.
+    @Test func aPaidHostStaysOutOfTheMeshsUtilization() async throws {
+        let upstream = try await Upstream.start { _ in
+            try? await Task.sleep(for: .milliseconds(300))
+            return Upstream.chat("hi")
+        }
+        defer { upstream.stop() }
+        let paid = testHost(testEndpoint(upstream.url, slots: 4))
+        let local = FakeHost(id: "local", model: "on-device")
+        let scheduler = await Scheduler.with([local])
+        await scheduler.add(paid)
+        await paid.start()
+        await scheduler.refresh()
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<4 {
+                group.addTask {
+                    _ = await scheduler.submit(chatBody(), choice: ModelChoice(model: "paid/up-model", preference: nil),
+                                               deadline: nil, key: nil)
+                }
+            }
+        }
+        #expect(upstream.requests.count == 4)
+        let snapshot = await scheduler.snapshot()
+        // The local host offered its slot and ran nothing: none of the
+        // paid host's busy slots count.
+        #expect(snapshot.utilization == 0)
+        let host = try #require(snapshot.hosts.first { $0.id == paid.id })
+        #expect(host.completed == 4)
+        #expect(host.utilization == nil && host.idleWithWorkSeconds == 0)
+        // Its requests and tokens are still counted.
+        let minutes = await scheduler.activity(since: Date().addingTimeInterval(-60))[paid.id] ?? []
+        #expect(ActivityTotals(minutes).completed == 4)
     }
 
     @Test func theRequestsNeedsNarrowAPaidModelAsAnyOther() async throws {
@@ -667,8 +964,8 @@ func errorCode(_ reply: HostReply) -> String? { (json(reply.body)["error"] as? [
         let entry = try #require(data.first { $0["id"] as? String == "paid/up-model" })
         let conflux = try #require(entry["conflux"] as? [String: Any])
         #expect(conflux["paid"] as? Bool == true && conflux["remote"] as? Bool == true)
-        // No alias offers it.
-        #expect(!data.contains { ($0["conflux"] as? [String: Any])?["alias"] as? Bool == true })
+        // A backstop by default, which older gateways leave out of any.
+        #expect(conflux["answers"] as? String == "backstop" && conflux["only_when_asked"] as? Bool == true)
     }
 
     @Test func noKeyInAnyLogOutput() async throws {

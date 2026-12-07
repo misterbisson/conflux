@@ -290,12 +290,16 @@ contribution is measured against the effort of keeping it there.
        it out of `any`. A request overflows when the wait the scheduler
        expects for a slot, and the quickest host's expected time, don't fit
        its deadline, and one that waits stops while a backstop could still
-       finish it. Paid models still answer only their exact ID. *Left*: the
-       mesh in **Done when**, tried on real devices.
+       finish it. Paid models have the same settings, a backstop by default
+       ([Paid endpoints](#paid-endpoints)). *Left*: the mesh in **Done
+       when**, tried on real devices.
      - **Groups in `/v1/models`**, in `groups` beside `data`, each tag with
        its members and what all of them guarantee, and the `local` fact.
-     - **With paid remote endpoints**, planned separately: a backstop by
-       default, with a rate and a daily cap for each endpoint.
+     - **`local`**, met by every model on the owner's devices and never by
+       a remote endpoint. *Built*, with paid models.
+     - **With paid remote endpoints**: a backstop by default, with a rate
+       and a daily cap for each endpoint. *Built*
+       ([Paid endpoints](#paid-endpoints), step 2).
 
      **Done when:** in a mesh serving Apple's model, a small model file that
      reads images, and a large one that reads images set as a backstop, a
@@ -487,7 +491,7 @@ loopback in front of a proxy included.
    daily cap, set by the owner when an endpoint is added, and slots set from
    them: a host out of requests is busy until its next is allowed, or paused
    for the day. Limits come with the first step because the first request
-   already costs money. Until step 2, a paid model answers only its exact
+   already costs money. Until step 2, a paid model answered only its exact
    ID. Set up under the window's **Gateway** tab, and in `conflux serve`,
    with keys in files only the user can read. This Mac only.
 
@@ -505,10 +509,11 @@ loopback in front of a proxy included.
    among them. Requests to Bedrock and OpenRouter themselves haven't been
    made: each costs money, and waits for the owner to run them.
 
-2. **Paid models as backstops.** The **Answers** setting for each paid
-   model, a backstop by default, with `local` never met by one. No request
-   ahead and no hedged copies to paid hosts, which also stay out of the
-   mesh's utilization and idle-with-work.
+2. **Paid models as backstops.** *Built*
+   ([design.md](design.md#whats-built)). The **Answers** setting for each
+   paid model, a backstop by default, with `local` never met by one. No
+   request ahead and no hedged copies to paid hosts, which also stay out of
+   the mesh's utilization and idle-with-work.
 
    *Done when:* a request for `any+image-description` with an image Apple's
    model declines is answered by a paid model tagged `image-description` set
@@ -516,6 +521,12 @@ loopback in front of a proxy included.
    `local` gets the refusal instead; a paid model set to answer any request
    takes one as the mesh's models do; and a paid backstop declines a request
    for its tag from a gateway that doesn't know backstops.
+
+   *Where it stands:* each of these is shown by tests against a stand-in
+   endpoint on loopback, with a stand-in for Apple's model that declines,
+   along with nothing sent ahead or hedged to a paid host and a request
+   with no deadline never reaching one. Not yet tried against Apple's model
+   and a real provider, which costs money and waits for the owner.
 
 3. **Spend.** Rate, cap, requests used, tokens and billed tiers per paid
    host in `/health` and the window.

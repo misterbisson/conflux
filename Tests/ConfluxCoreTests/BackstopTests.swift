@@ -459,16 +459,43 @@ import Testing
 
     // MARK: Paid models
 
-    @Test func aPaidModelStillAnswersOnlyItsExactID() async {
+    @Test func aPaidBackstopAnswersAnyLastAndNeverLocal() async {
+        let declining = FakeHost(id: "declining", model: "small", behavior: Self.declines)
         let paid = backstop("paid", model: "provider/model")
         paid.edit { $0.paid = true; $0.remote = true }
-        let scheduler = await Scheduler.with([paid])
-        let anyOutcome = await scheduler.submit(Data(), choice: any, deadline: nil, key: nil)
-        if case .unknownModel = anyOutcome {} else { Issue.record("\(anyOutcome)") }
-        #expect(paid.callCount == 0)
+        let scheduler = await Scheduler.with([paid, declining])
+        let outcome = await scheduler.submit(Data(), choice: any, deadline: nil, key: nil)
+        guard let (reply, model) = completed(outcome) else { return }
+        #expect(model.id == "provider/model" && reply.backstop == .declined)
+        // For local, the mesh's refusal.
+        let local = await scheduler.submit(Data(), choice: ModelChoice(model: "any+local", preference: nil),
+                                           deadline: nil, key: nil)
+        guard case .rejected(_, let refused) = local else { Issue.record("\(local)"); return }
+        #expect(refused.id == "small")
+        #expect(paid.callCount == 1)
         let exact = await scheduler.submit(Data(), choice: ModelChoice(model: "provider/model", preference: nil),
                                            deadline: nil, key: nil)
         #expect(completed(exact)?.model.id == "provider/model")
+    }
+
+    /// A request sent ahead may be billed and then wait, or be taken back:
+    /// never to a paid host, even one that pulls work as a peer's does.
+    @Test func nothingIsSentAheadToAPaidHost() async {
+        for paidHost in [false, true] {
+            let peer = FakeHost(id: "peer", model: "provider/model")
+            peer.report(free: 0, pulls: true)
+            if paidHost { peer.edit { $0.paid = true; $0.remote = true } }
+            let scheduler = await Scheduler.with([peer])
+            await scheduler.setTypical(0.2, for: "peer")
+            let outcome = await scheduler.submit(Data(), choice: any, deadline: Date().addingTimeInterval(3), key: nil)
+            if paidHost {
+                #expect(peer.prefetchCount == 0 && peer.callCount == 0, "sent ahead to a paid host")
+                if case .completed = outcome { Issue.record("a full paid host answered") }
+            } else {
+                #expect(peer.prefetchCount == 1, "not sent ahead to a host that isn't paid: \(outcome)")
+            }
+            #expect(await scheduler.snapshot().hosts.first?.prefetched == (paidHost ? 0 : 1))
+        }
     }
 
     // MARK: What clients see

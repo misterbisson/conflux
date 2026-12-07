@@ -285,22 +285,28 @@ public struct EndpointModel: Sendable, Equatable, Codable, Identifiable {
     /// Whether the provider declines some content.
     public var contentFilter: Bool
     public var tags: [String]
+    /// When it answers a request that doesn't name its exact ID: as a
+    /// backstop unless its owner says otherwise, since every request costs
+    /// money (docs/design.md, *Paid endpoints*).
+    public var answers: Answers
 
     public var id: String { upstreamID }
 
     public init(upstreamID: String, capabilities: Set<ModelInfo.Capability> = [.text], maxImageDimension: Int? = nil,
-                contextTokens: Int? = nil, contentFilter: Bool = true, tags: [String] = []) {
+                contextTokens: Int? = nil, contentFilter: Bool = true, tags: [String] = [],
+                answers: Answers = .backstop) {
         self.upstreamID = upstreamID
         self.capabilities = capabilities.union([.text])
         self.maxImageDimension = maxImageDimension
         self.contextTokens = contextTokens
         self.contentFilter = contentFilter
         self.tags = ModelLabels(tags: tags).tags
+        self.answers = answers
     }
 
     enum CodingKeys: String, CodingKey {
         case upstreamID = "id", capabilities, maxImageDimension = "max_image_dimension",
-             contextTokens = "context_tokens", contentFilter = "content_filter", tags
+             contextTokens = "context_tokens", contentFilter = "content_filter", tags, answers
     }
 
     public init(from decoder: any Decoder) throws {
@@ -313,7 +319,21 @@ public struct EndpointModel: Sendable, Equatable, Codable, Identifiable {
                   // Most providers moderate: filtering is assumed until the
                   // owner says otherwise.
                   contentFilter: try values.decodeIfPresent(Bool.self, forKey: .contentFilter) ?? true,
-                  tags: try values.decodeIfPresent([String].self, forKey: .tags) ?? [])
+                  tags: try values.decodeIfPresent([String].self, forKey: .tags) ?? [],
+                  answers: try Self.answers(values))
+    }
+
+    /// `answers`, a backstop when it's left out, as it was before paid
+    /// models had the setting, when only an exact ID reached them. A value
+    /// this version doesn't know is refused, rather than guessed at, since
+    /// a guess could spend the owner's money.
+    static func answers(_ values: KeyedDecodingContainer<CodingKeys>) throws -> Answers {
+        guard let name = try values.decodeIfPresent(String.self, forKey: .answers) else { return .backstop }
+        guard let answers = Answers(rawValue: name) else {
+            throw DecodingError.dataCorruptedError(forKey: .answers, in: values,
+                                                   debugDescription: "answers is any, asked or backstop")
+        }
+        return answers
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -324,7 +344,14 @@ public struct EndpointModel: Sendable, Equatable, Codable, Identifiable {
         try container.encodeIfPresent(contextTokens, forKey: .contextTokens)
         try container.encode(contentFilter, forKey: .contentFilter)
         try container.encode(tags, forKey: .tags)
+        if encoder.userInfo[Self.forSelfCheck] as? Bool != true {
+            try container.encode(answers.rawValue, forKey: .answers)
+        }
     }
+
+    /// Set on an encoder, leaves out what the self-check doesn't depend on:
+    /// `answers` (`EndpointChecks.hash`).
+    static let forSelfCheck = CodingUserInfoKey(rawValue: "conflux.selfCheck")!
 
     /// The model as the mesh sees it: `<endpoint>/<upstream ID>`, paid and
     /// remote, with a fingerprint that says it's the provider's word.
@@ -334,7 +361,7 @@ public struct EndpointModel: Sendable, Equatable, Codable, Identifiable {
                          fingerprint: "remote:\(endpoint)/\(upstreamID)",
                          maxImageDimension: vision ? (maxImageDimension ?? 1024) : nil, contentFilter: contentFilter,
                          contextTokens: contextTokens, tags: tags.filter { !ModelTag.needsVision($0) || vision },
-                         paid: true, remote: true)
+                         answers: answers, paid: true, remote: true)
     }
 }
 

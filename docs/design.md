@@ -298,7 +298,7 @@ The two image tags apply only to a model that reads images, so asking for
 one implies `vision`. The owner may add tags of their own, lowercase letters,
 digits and hyphens, starting with a letter. They mean what the owner says,
 in that mesh only. The vocabulary's tags, the facts' names, and `any` and
-`text` are reserved, and `local` is planned to be
+`text` are reserved, and so is `local`
 ([What `any` promises](#what-any-promises)).
 
 The split matters most where it's least obvious. Describing photographs one
@@ -350,17 +350,19 @@ worth looking at again after one.
 
 > **Status: partly built.** What the request needs is read and matched
 > before sending, and each model has one of the three **Answers**
-> settings, with backstops enforced by their hosts. Groups and `local` are
-> planned, and paid models answer only their exact ID until they can be
-> backstops ([plan.md](plan.md#phase-4-more-runtimes-and-capabilities)).
+> settings, with backstops enforced by their hosts. Paid models have the
+> same settings, a backstop by default, and `local` keeps a request off
+> them. Groups are planned
+> ([plan.md](plan.md#phase-4-more-runtimes-and-capabilities)).
 
 `any`, and the terms joined to it, name a pool of models, and a pool is only
 as good as its weakest member. `any` reaches every model not held back,
 backstops last: from the starter model to a 31B one, and from Apple's model's 4,096
 tokens to tens of thousands. A request found out what a model can't do by
 being declined, which cost time, until the gateway read what it needs, and a
-client still can't tell beforehand which model it will get. Paid remote endpoints, planned separately, can join the pool
-too, as backstops unless their owner sets otherwise.
+client still can't tell beforehand which model it will get. Paid remote endpoints join the pool
+too, as backstops unless their owner sets otherwise
+([Paid endpoints](#paid-endpoints)).
 
 Gateways that serve many models to many clients have settled on a few
 rules, and conflux follows them:
@@ -472,13 +474,15 @@ money or runs off the owner's devices. A client sees before sending that
 `any+editorial` may reach a paid endpoint, or that `any` holds a model with
 4,096 tokens.
 
-**`local`.** A fact, met by every model served on the owner's devices,
-backstops included, and never by a remote endpoint. A client whose data must
-stay on those devices, such as personal photographs, or whose work mustn't
-cost money, asks for `any+local`, whether or not the mesh has a remote
-endpoint yet, so the request keeps its meaning when one is added. `local` is
-reserved from the release that adds it. An owner's tag already named that
-stops matching as a tag, and the window shows it as one to rename.
+**`local`.** *Built.* A fact, met by every model served on the owner's
+devices, backstops included, and never by a remote endpoint, whatever its
+**Answers** setting. A client whose data must stay on those devices, such as
+personal photographs, or whose work mustn't cost money, asks for
+`any+local`, whether or not the mesh has a remote endpoint yet, so the
+request keeps its meaning when one is added. When the mesh's own models
+decline it, the client gets their refusal, never a paid backstop's answer.
+`local` is reserved: it can't be an owner's own tag, and a tag already named
+that stops matching as a tag and is dropped from the model's tags.
 
 **Compatibility.** Every name a client sends today keeps its meaning. Bare
 `any` still reaches every model not set to answer only when asked, a missing
@@ -1078,11 +1082,10 @@ pretend every engine accepts the same requests.
 
 ## Paid endpoints
 
-> **Status: step 1 built** ([plan.md](plan.md#paid-endpoints)): an endpoint
-> host reached by its exact ID, with the presets, limits, keys and
-> self-check, this Mac only ([What's built](#whats-built)). The **Answers**
-> setting and backstops are built for every other model; paid models
-> becoming backstops, spend, and sharing are planned.
+> **Status: steps 1 and 2 built** ([plan.md](plan.md#paid-endpoints)): an
+> endpoint host, with the presets, limits, keys and self-check, this Mac
+> only, and each paid model's **Answers** setting, a backstop by default
+> ([What's built](#whats-built)). Spend and sharing are planned.
 
 A gateway can also send requests to an OpenAI-compatible API that its owner
 pays for: Amazon Bedrock, OpenRouter, or any other service with the same
@@ -1245,7 +1248,10 @@ its slots, with these differences:
   it may still be billed.
 - **Not in the mesh's utilization or idle-with-work.** A paid host offers
   slots it isn't worth filling, and would make a saturated mesh look idle.
-  Its own figures are shown beside it, like any host's.
+  Its slots aren't counted in the activity utilization is drawn from, so it
+  shows no utilization of its own either, and a free slot of its never
+  counts as idle with work. Its requests, tokens and times are counted like
+  any host's.
 - **Nothing asks whether it's up.** Every request to it is paid for, so
   conflux never sends one just to find out. It's available unless its last
   answer said otherwise.
@@ -1274,7 +1280,8 @@ request again with the paid model's exact ID.
 A paid model that reads images is checked the way every host is
 ([Self-check](#self-check)), since a misconfigured model describes an image
 it never saw as fluently over the internet as on a Mac. It's checked when
-it's added, when its settings or key change, and not at every launch, since
+it's added, when its settings or key change, though not its **Answers**
+setting, which changes nothing it checks, and not at every launch, since
 each check is paid for. The result is remembered, and a model that fails
 isn't served.
 
@@ -1303,7 +1310,7 @@ why it went there, in `Conflux-Backstop`: `declined`, `deadline` or
 
 ### What's built
 
-Step 1 of [the plan](plan.md#paid-endpoints):
+Steps 1 and 2 of [the plan](plan.md#paid-endpoints):
 
 - **An `Endpoint`, saved with the node's other settings**: its name,
   preset, whole URL, fields, rate, daily cap, optional slots, This Mac only,
@@ -1316,9 +1323,21 @@ Step 1 of [the plan](plan.md#paid-endpoints):
   key as a bearer token, and times the call out at what's left of the
   deadline. It maps answers as the table above says, and reports its model
   `paid` and `remote`, with no hardware.
-- **Exact IDs only.** `paid` models are left out of everything `any` and
-  tags reach, aliases included, until paid models can be backstops, and hedged copies
-  never go to one. What a request needs narrows a paid model as any other:
+- **Answers for each paid model**, `answers` on each `EndpointModel`:
+  `backstop` when it's left out, `any` or `asked` when its owner says, in
+  the editor beside its tags, or in the file `conflux serve --endpoints`
+  reads. An unknown value is refused, not guessed at. A paid model is then
+  matched as any other: `ModelChoice.place`, the same backstop rules and
+  reasons, `Conflux-Backstop`, and `backstopRefusal`, so a request for its
+  tag that no gateway marked is declined, `backstop_only`, and costs
+  nothing. Its exact ID reaches it whatever its setting. `local` is never
+  met by a remote model, so `any+local` gets the mesh's refusal. A request
+  with no deadline never overflows to it.
+- **Never sent ahead, never hedged, not counted as the mesh's capacity.**
+  The scheduler sends a paid host no request ahead and no hedged copy, even
+  one that pulls work as a peer's host does, records none of its slots in
+  the activity utilization comes from, and never counts it idle with work.
+- **What a request needs narrows a paid model as any other**:
   one its owner says reads no images takes no request that sends one, even
   by its exact ID. It's taken to accept tools and every schema keyword, as
   a peer that lists nothing is, and an answer that doesn't parse as the JSON

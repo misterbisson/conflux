@@ -245,10 +245,25 @@ when it has no model file.
 A gateway can also send requests to a paid, OpenAI-compatible API: Amazon
 Bedrock through its Mantle endpoint, OpenRouter, or any URL, such as a
 proxy you run on loopback ([design.md](design.md#paid-endpoints)). **Every
-request to one leaves this Mac and costs money.** For now a paid model
-answers only requests that name its exact ID, such as
-`bedrock/vendor.model-id`, never `any`, an alias or a tag, and only this
-Mac's gateway uses it.
+request to one leaves this Mac and costs money.** Only this Mac's gateway
+uses it, for now.
+
+Each paid model has the same **Answers** setting as the mesh's own models,
+set beside its tags:
+
+- **As a backstop**, the default: it takes `any`, the aliases and its tags
+  only when no model on your devices that the request accepts can take it,
+  because they declined it, none is serving, or the request's deadline is
+  too near to wait for a slot. A request with no deadline waits for your
+  devices instead. Such an answer says why in `Conflux-Backstop`.
+- **Only requests that ask for it**: its tags, never `any` or an alias.
+- **Any request it meets**: `any`, the aliases and its tags, as the models
+  on your devices take them, so it may answer requests they could have.
+
+Whatever the setting, its exact ID, such as `bedrock/vendor.model-id`,
+reaches it, and a request for `local`, such as `any+local`, never does.
+No request is sent to it ahead of a free slot, and no hedged copy, since
+each would be billed.
 
 In the window, under **Gateway**, **Paid endpoints**, choose **Add
 Endpoint** and a preset:
@@ -298,7 +313,7 @@ named by `key_file`, relative to the endpoints file or absolute:
   {"preset": "bedrock-mantle", "region": "us-west-2", "service_tier": "flex",
    "requests_per_minute": 10, "requests_per_day": 500, "key_file": "bedrock.key",
    "models": [{"id": "<model ID upstream>", "capabilities": ["vision"],
-               "context_tokens": 32768, "tags": ["image-description"]}]},
+               "context_tokens": 32768, "tags": ["image-description"], "answers": "backstop"}]},
   {"preset": "openrouter", "providers": ["<provider>"],
    "requests_per_minute": 5, "requests_per_day": 100, "key_file": "openrouter.key",
    "models": [{"id": "<vendor>/<model>"}]},
@@ -314,9 +329,10 @@ chmod 600 bedrock.key openrouter.key
 What a preset fills in may be left out: a Bedrock endpoint's `url` and
 `fields` come from `region` and `service_tier`, OpenRouter's from
 `providers`. `name` defaults to the preset's, `bedrock`, `openrouter` or
-`custom`. Each model may also say `max_image_dimension` and
+`custom`. Each model may also say `max_image_dimension`,
 `content_filter`, which is true unless you say otherwise, since most
-providers moderate. `slots` sets an endpoint's slots, and `fields` its
+providers moderate, and `answers`, `backstop` unless you say `any` or
+`asked`. `slots` sets an endpoint's slots, and `fields` its
 fields, in full.
 
 ## Pointing a client at it

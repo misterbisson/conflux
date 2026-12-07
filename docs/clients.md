@@ -390,15 +390,15 @@ take ([Send a deadline](#send-a-deadline)).
 ### What `any` will promise
 
 > **Status: partly built** ([design.md](design.md#what-any-promises)).
-> Reading what a request needs is built, and so are backstops and
-> `Conflux-Backstop`. Groups and `local` are planned, and every name that
+> Reading what a request needs is built, and so are backstops,
+> `Conflux-Backstop` and `local`. Groups are planned, and every name that
 > works today keeps working.
 
 - **Names starting `any` float.** What answers them changes as the mesh's
   models do. Record `model` from every response, and name an exact ID only
   when you need that model and no other.
 - **The owner decides which models answer `any`**, and which answer only
-  as a backstop, *built*, as paid remote endpoints will: when no other model your
+  as a backstop, *built*, as paid remote endpoints do by default: when no other model your
   request accepts can take it in time, because every other one declined it
   or is too busy for your deadline, or none is serving. Without a deadline,
   being busy never sends your request to a backstop: it waits, as now.
@@ -409,9 +409,10 @@ take ([Send a deadline](#send-a-deadline)).
   to a request that named the backstop has none. `/v1/models` says how each
   model answers, in `answers`.
 - **Ask for `any+local`** when the work mustn't leave the owner's devices,
-  such as personal photographs, or mustn't cost money. `local` narrows like
-  any other term, and means the same whether or not the mesh has a remote
-  endpoint yet.
+  such as personal photographs, or mustn't cost money. *Built.* `local`
+  narrows like any other term, and means the same whether or not the mesh
+  has a remote endpoint yet. When the mesh's models decline the request,
+  you get their refusal, never a paid model's answer.
 - **The gateway reads what your request needs.** *Built.* An image needs a
   model that reads images, `tools` one that takes them, a schema a host that
   enforces every keyword in it, and a prompt clearly too long for a model's
@@ -427,24 +428,28 @@ take ([Send a deadline](#send-a-deadline)).
 
 ### Paid models
 
-> **Status: partly built** ([design.md](design.md#paid-endpoints)). A paid
-> model answers only its exact ID for now, never `any` or a tag, so no
-> answer from one carries `Conflux-Backstop` yet. The rest is planned, and
-> the header names may change.
+> **Status: partly built** ([design.md](design.md#paid-endpoints)). Paid
+> models answer as their owner sets them, a backstop by default, with
+> `Conflux-Backstop`, and `any+local` keeps a request off them. Groups,
+> spend in `/health`, and endpoints shared with the owner's other devices
+> are planned.
 
 The mesh's owner can add a paid, OpenAI-compatible API, such as Amazon
 Bedrock or OpenRouter, and decides how each of its models answers, as for
 any model ([What `any` will promise](#what-any-will-promise)). By default a
 paid model is a backstop: a request your terms reach goes to it only when
-no other model they accept can take it in time. Naming its exact ID reaches
-it directly. The owner also sets how many requests a minute, and a day, each
-endpoint takes.
+no other model they accept can take it in time, and a request without a
+deadline waits for the mesh's models rather than going to it for being
+busy. The owner can instead let one answer `any` and its tags as the mesh's
+models do, or only its tags. Naming its exact ID reaches it directly,
+whatever its setting. `/v1/models` says which, in `answers`. The owner also
+sets how many requests a minute, and a day, each endpoint takes.
 
 **A paid model sends the request off the owner's devices**, to the service
 the owner chose, and it costs money. Ask for `any+local` when either
-matters. `/v1/models` marks paid models `paid: true`, their IDs start with
-the endpoint's name, such as `bedrock/` or `openrouter/`, and each group
-says whether it holds one.
+matters. `/v1/models` marks paid models `paid: true`, and their IDs start
+with the endpoint's name, such as `bedrock/` or `openrouter/`. Each group
+will say whether it holds one.
 
 **What comes back:**
 

@@ -32,11 +32,13 @@ public struct ModelInfo: Sendable, Equatable, Codable {
     /// goes to another model (`RequestNeeds`).
     public var unenforced: [String]
     /// Whether every request to it costs its owner money: a model on a paid
-    /// endpoint (`EndpointHost`). Until paid models can be backstops, one
-    /// answers only a request that names its exact ID.
+    /// endpoint (`EndpointHost`). The scheduler sends it no request ahead
+    /// and no hedged copy, and leaves it out of the mesh's utilization and
+    /// idle-with-work.
     public var paid: Bool
     /// Whether a request to it leaves the owner's devices, and its
-    /// fingerprint is the provider's word, which conflux can't check.
+    /// fingerprint is the provider's word, which conflux can't check. A
+    /// request for `local` never reaches it.
     public var remote: Bool
 
     public enum Capability: String, Sendable, Codable, CaseIterable {
@@ -190,7 +192,7 @@ public enum ModelTag {
     ]
 
     /// The terms that aren't tags: what conflux reads for itself.
-    static let facts: Set<String> = ["any", "text", "vision", "unfiltered"]
+    static let facts: Set<String> = ["any", "text", "vision", "unfiltered", "local"]
 
     public static func isDocumented(_ tag: String) -> Bool { vocabulary.contains { $0.id == tag } }
 
@@ -316,14 +318,18 @@ public struct ModelChoice: Sendable, Equatable {
     public struct Needs: Sendable, Equatable, Hashable {
         public var vision: Bool
         public var unfiltered: Bool
+        /// Only a model served on the owner's devices: never a remote
+        /// endpoint, paid or not.
+        public var local: Bool
         /// The fewest tokens of context per slot.
         public var contextTokens: Int?
         public var tags: Set<String>
 
-        public init(vision: Bool = false, unfiltered: Bool = false, contextTokens: Int? = nil,
+        public init(vision: Bool = false, unfiltered: Bool = false, local: Bool = false, contextTokens: Int? = nil,
                     tags: Set<String> = []) {
             self.vision = vision
             self.unfiltered = unfiltered
+            self.local = local
             self.contextTokens = contextTokens
             self.tags = tags
         }
@@ -344,6 +350,7 @@ public struct ModelChoice: Sendable, Equatable {
                 case "text": break
                 case "vision": vision = true
                 case "unfiltered": unfiltered = true
+                case "local": local = true
                 case _ where term.hasPrefix("context-"):
                     guard term.hasSuffix("k"), let thousands = Int(term.dropFirst(8).dropLast()), thousands > 0
                     else { return nil }
@@ -358,14 +365,14 @@ public struct ModelChoice: Sendable, Equatable {
 
         /// A model held back answers only a request naming one of its tags.
         /// A backstop matches as any model does: the scheduler decides when
-        /// it may take the request (`ModelChoice.place`). A paid model
-        /// answers none: only its exact ID reaches it, until paid models can
-        /// be backstops (docs/plan.md, *Paid endpoints*).
+        /// it may take the request (`ModelChoice.place`). A paid model is
+        /// matched by its own setting, as any other, a backstop unless its
+        /// owner says otherwise; `local` is never met by a remote one.
         public func accepts(_ model: ModelInfo) -> Bool {
-            if model.paid { return false }
             if model.answers == .asked, tags.isDisjoint(with: model.tags) { return false }
             if vision, !model.capabilities.contains(.vision) { return false }
             if unfiltered, model.contentFilter { return false }
+            if local, model.remote { return false }
             if let contextTokens, (model.contextTokens ?? 0) < contextTokens { return false }
             return tags.isSubset(of: model.tags)
         }
@@ -376,13 +383,14 @@ public struct ModelChoice: Sendable, Equatable {
             var rest: [String] = []
             if let contextTokens { rest.append("context-\((contextTokens + 1023) / 1024)k") }
             rest += tags.sorted()
-            guard !rest.isEmpty else {
+            guard !rest.isEmpty || local else {
                 return (["any"] + (vision ? ["vision"] : []) + (unfiltered ? ["unfiltered"] : []))
                     .joined(separator: "-")
             }
             var facts: [String] = []
             if vision, !tags.contains(where: ModelTag.needsVision) { facts.append("vision") }
             if unfiltered { facts.append("unfiltered") }
+            if local { facts.append("local") }
             return (["any"] + facts + rest).joined(separator: "+")
         }
     }
