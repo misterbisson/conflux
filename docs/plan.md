@@ -295,6 +295,10 @@ contribution is measured against the effort of keeping it there.
        when**, tried on real devices.
      - **Groups in `/v1/models`**, in `groups` beside `data`, each tag with
        its members and what all of them guarantee, and the `local` fact.
+       *Built*, for `any` and each tag served, with the members a request
+       naming it reaches, the backstops among them, whether any is paid,
+       and as guarantees images, `tools`, the schema keywords some member
+       can't enforce, `unfiltered`, `local` and the smallest context.
      - **`local`**, met by every model on the owner's devices and never by
        a remote endpoint. *Built*, with paid models.
      - **With paid remote endpoints**: a backstop by default, with a rate

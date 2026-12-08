@@ -19,7 +19,7 @@ The gateway serves a subset of the OpenAI API on loopback, at
 | Endpoint | Purpose |
 |---|---|
 | `GET /health` | Whether the gateway is up. 200 even when no host is available. With the token, also the mesh's and each host's throughput, failures and idle time; `utilization`, busy slot-seconds over offered ones in the last ten minutes, 0 to 1; the mesh's `wait_seconds`, how long requests waited for a slot, and each host's `request_seconds`, how long they took, each as `p50`, `p95` and `count` over the last ten minutes; `declined`, for the mesh and each host, the requests a model refused that another might take, as `content`, `length` and `unsupported` counts and the `seconds` they took, and the mesh's `rerouted`, how many of those another host then answered; each host's `rejoined`, the times it left and came back, keeping its counts; each host's `last_failure`, once a request has failed on it: the `reason`, `at` (ISO 8601, UTC) and `seconds_ago`; each host's `hardware`: `chip`, `performance_cores`, `efficiency_cores`, `gpu_cores`, `memory_bytes` and `model_identifier`, whichever it reported ([design.md](design.md#monitoring)); and each host's `pace`, once it has completed a request with timings: `seconds_per_1k_prompt_tokens`, `seconds_per_1k_written_tokens`, `tokens_per_image`, `template_tokens`, `written_tokens` and `overhead_seconds`, whichever are known ([design.md](design.md#deadlines)). Nothing that identifies a device |
-| `GET /v1/models` | Every model currently served in the mesh, plus aliases. Each model's `conflux` object has its `capabilities`, `max_image_dimension`, `context_tokens` per slot, `content_filter`, true when the model declines some content, its `tags`, `answers`, `any`, `asked` or `backstop`, and `only_when_asked`, true for `asked` and `backstop` alike ([Ask for what the work needs](#ask-for-what-the-work-needs), [What `any` will promise](#what-any-will-promise)), `paid`, true for a model on a paid endpoint, and `remote`, true for one off the owner's devices ([Paid models](#paid-models)) |
+| `GET /v1/models` | Every model currently served in the mesh, plus aliases, and in `groups`, `any` and each tag served with the models it reaches and what all of them guarantee ([What `any` will promise](#what-any-will-promise)). Each model's `conflux` object has its `capabilities`, `max_image_dimension`, `context_tokens` per slot, `content_filter`, true when the model declines some content, its `tags`, `answers`, `any`, `asked` or `backstop`, and `only_when_asked`, true for `asked` and `backstop` alike ([Ask for what the work needs](#ask-for-what-the-work-needs), [What `any` will promise](#what-any-will-promise)), `paid`, true for a model on a paid endpoint, and `remote`, true for one off the owner's devices ([Paid models](#paid-models)) |
 | `POST /v1/chat/completions` | One request, including image input |
 
 Requests and responses follow the OpenAI schema, including `response_format`
@@ -391,8 +391,8 @@ take ([Send a deadline](#send-a-deadline)).
 
 > **Status: partly built** ([design.md](design.md#what-any-promises)).
 > Reading what a request needs is built, and so are backstops,
-> `Conflux-Backstop` and `local`. Groups are planned, and every name that
-> works today keeps working.
+> `Conflux-Backstop`, `local` and groups. Every name that works today
+> keeps working.
 
 - **Names starting `any` float.** What answers them changes as the mesh's
   models do. Record `model` from every response, and name an exact ID only
@@ -420,19 +420,46 @@ take ([Send a deadline](#send-a-deadline)).
   served meets them, you get `400` with `error.code` set to
   `unsupported_by_model` at once, naming what nothing served, instead of a
   refusal after a wait.
-- **Check a group before relying on it.** `/v1/models` lists each
-  `any+<tag>` in `groups`, beside the models in `data`, with its members
-  and what all of them guarantee: the smallest context, whether every one
-  reads images, and whether any may cost money or run off the owner's
-  devices.
+- **Check a group before relying on it.** *Built.* `/v1/models` lists
+  `any` and each `any+<tag>` in `groups`, beside the models in `data`, with
+  the members a request naming it reaches, which of them are backstops,
+  whether any costs money, and what all of them guarantee. A group is
+  listed only while a model it reaches is served:
+
+  ```json
+  {
+    "id": "any+editorial",
+    "tag": "editorial",
+    "members": ["big", "openrouter/large"],
+    "backstops": ["openrouter/large"],
+    "paid": true,
+    "guarantees": {
+      "vision": false,
+      "tools": true,
+      "unenforced": ["pattern"],
+      "unfiltered": true,
+      "local": false,
+      "context_tokens": 32768
+    }
+  }
+  ```
+
+  Each guarantee holds for every member, backstops included: `vision`,
+  every one reads images; `tools`, every one takes them; `unenforced`, the
+  `response_format` schema keywords some member can't enforce; `unfiltered`,
+  none declines content; `local`, none is a remote endpoint; and
+  `context_tokens`, the smallest context per slot, left out when a member
+  doesn't say. A request that needs no more than its group guarantees can
+  go to any member: the gateway leaves none out for what it sends.
 
 ### Paid models
 
 > **Status: partly built** ([design.md](design.md#paid-endpoints)). Paid
 > models answer as their owner sets them, a backstop by default, with
-> `Conflux-Backstop`, and `any+local` keeps a request off them, on the
+> `Conflux-Backstop`, `any+local` keeps a request off them, on the
 > owner's other devices' gateways too when the owner shares an endpoint
-> with them. Groups and spend in `/health` are planned.
+> with them, and each group says whether it holds one. Spend in `/health`
+> is planned.
 
 The mesh's owner can add a paid, OpenAI-compatible API, such as Amazon
 Bedrock or OpenRouter, and decides how each of its models answers, as for
@@ -449,7 +476,7 @@ sets how many requests a minute, and a day, each endpoint takes.
 the owner chose, and it costs money. Ask for `any+local` when either
 matters. `/v1/models` marks paid models `paid: true`, and their IDs start
 with the endpoint's name, such as `bedrock/` or `openrouter/`. Each group
-will say whether it holds one.
+in `groups` says whether it holds one, in `paid`.
 
 **What comes back:**
 
