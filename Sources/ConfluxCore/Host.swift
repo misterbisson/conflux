@@ -30,6 +30,9 @@ public protocol InferenceHost: AnyObject, Sendable {
     /// waiting: a hedged copy that lost. For a host the scheduler runs
     /// itself, cancelling the request's task does this instead.
     func cancel(_ id: UUID) async
+    /// For a host that spends its owner's money: its limits and what it has
+    /// spent today. Nil for every other.
+    var spend: HostSpend? { get }
 }
 
 extension InferenceHost {
@@ -40,6 +43,7 @@ extension InferenceHost {
     public var hardware: HardwareInfo? { HardwareInfo.current }
     public func observe(_ changed: @escaping @Sendable () -> Void) {}
     public func cancel(_ id: UUID) async {}
+    public var spend: HostSpend? { nil }
 }
 
 /// What the scheduler says about one request when it sends it to a host.

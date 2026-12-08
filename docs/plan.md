@@ -532,11 +532,19 @@ loopback in front of a proxy included.
    with no deadline never reaching one. Not yet tried against Apple's model
    and a real provider, which costs money and waits for the owner.
 
-3. **Spend.** Rate, cap, requests used, tokens and billed tiers per paid
-   host in `/health` and the window.
+3. **Spend.** *Built*, except the comparison with a provider's own count,
+   which needs a paid run and waits for the owner
+   ([design.md](design.md#spend)). Rate, cap, requests used, tokens and
+   billed tiers per paid host in `/health` and the window.
 
    *Done when:* a run's requests and tokens in `/health` match the provider's
    own count for it.
+
+   *Where it stands:* tests against a stand-in endpoint on loopback show
+   tokens and tiers recorded from answers, streamed and not, kept across a
+   restart, started afresh at local midnight, and reported in `/health`.
+   *Left:* matching a real provider's count, which costs money, and waits
+   for the owner to run it.
 
 4. **Sharing with my devices.** *Built*
    ([design.md](design.md#this-mac-only-or-shared)). The endpoint as one

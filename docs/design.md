@@ -1109,10 +1109,11 @@ pretend every engine accepts the same requests.
 
 ## Paid endpoints
 
-> **Status: steps 1, 2 and 4 built** ([plan.md](plan.md#paid-endpoints)):
-> an endpoint host, with the presets, limits, keys and self-check, each paid
-> model's **Answers** setting, a backstop by default, and sharing an endpoint
-> with the owner's devices ([What's built](#whats-built)). Spend is planned.
+> **Status: steps 1 to 4 built** ([plan.md](plan.md#paid-endpoints)): an
+> endpoint host, with the presets, limits, keys and self-check, each paid
+> model's **Answers** setting, a backstop by default, each endpoint's spend
+> by the day, and sharing an endpoint with the owner's devices
+> ([What's built](#whats-built)).
 
 A gateway can also send requests to an OpenAI-compatible API that its owner
 pays for: Amazon Bedrock, OpenRouter, or any other service with the same
@@ -1362,7 +1363,7 @@ why it went there, in `Conflux-Backstop`: `declined`, `deadline` or
 
 ### What's built
 
-Steps 1, 2 and 4 of [the plan](plan.md#paid-endpoints), steps 1 and 2 first:
+Steps 1 to 4 of [the plan](plan.md#paid-endpoints), steps 1 and 2 first:
 
 - **An `Endpoint`, saved with the node's other settings**: its name,
   preset, whole URL, fields, rate, daily cap, optional slots, This Mac only,
@@ -1414,6 +1415,16 @@ Steps 1, 2 and 4 of [the plan](plan.md#paid-endpoints), steps 1 and 2 first:
   and key. A failure that wasn't the model's, no answer or `429`, isn't
   remembered, and the check runs again five minutes later.
 
+Step 3, [spend](#spend):
+
+- **One `EndpointSpend` for each endpoint and day**, in the node's
+  `EndpointUsage`, which `EndpointLimits` adds to: a request taken, each
+  answer's `Billed` tokens and tier, and a request that never came back. A
+  serial writer saves the newest to `endpoint-usage.json`, off the lock
+  that reading it takes.
+- **`spend` on a host**, nil but for an `EndpointHost`, which
+  `HostSnapshot` carries to `/health` and the window.
+
 Step 4, [sharing](#this-mac-only-or-shared):
 
 - **Sharing**, `this_mac_only` on each `Endpoint`, true unless its owner
@@ -1438,10 +1449,37 @@ Step 4, [sharing](#this-mac-only-or-shared):
 
 `/health` shows, for each paid host, its rate, its daily cap and the
 requests it has used today, the tokens read and written, and the requests
-billed at each service tier, as the provider reported it. Dollars aren't
-tracked yet: they need prices, which Bedrock doesn't send. Tokens undercount
-a model that reasons before it answers, such as Gemma 4: its reasoning is
-billed as written tokens, and Chat Completions doesn't return it.
+billed at each service tier, as the provider reported it. The window shows
+the same under each endpoint. Dollars aren't tracked yet: they need prices,
+which Bedrock doesn't send. Tokens undercount a model that reasons before it
+answers, such as Gemma 4: its reasoning is billed as written tokens, and
+Chat Completions doesn't return it.
+
+- **Counted for the endpoint, by the day**, as the cap is: its models share
+  one tally, which starts again at local midnight and is kept between
+  launches with the day's count of requests, in `endpoint-usage.json`.
+  Each request adds to it, so an endpoint the owner edits while a request
+  is running still counts what that request spends. Saving it never holds
+  up reading it.
+- **Counted on the Mac that holds the key.** A shared endpoint's requests
+  from every gateway are forwarded, and counted, there. A peer's gateway
+  shows its host with no `spend`.
+- **Tokens and tiers are the provider's word**, read from each answer's
+  `usage` and `service_tier`, top level or inside `usage`, whatever conflux
+  then makes of the answer: one it declines, or can't read, was still
+  billed. A streamed answer's are read from its chunks, `usage` from the
+  last that carries one, as a request with `stream_options.include_usage`
+  gets. The gateway doesn't stream yet, so only fields the owner adds ask
+  for a stream. A tier is the one the answer names, which needn't be the
+  one asked for, and counts a request for `n` choices as `n`. A provider
+  that names more than eight tiers in a day has the rest counted as
+  `other`.
+- **An answer that names no tokens** is counted as `without_usage`, so a
+  shortfall against the provider's count says why, and so is a request
+  sent that never came back: one that timed out, was cancelled when its
+  client hung up, or lost its connection. Either may have been billed. An
+  error that names no tokens is taken as unbilled.
+- **The self-check's requests count**, since they're paid for too.
 
 ## Expectations
 

@@ -317,6 +317,8 @@ public struct HostSnapshot: Sendable, Equatable, Identifiable {
     public var lastFailure: HostFailure?
     /// What it answered as a backstop, by why each request was sent to it.
     public var backstop: BackstopCounts
+    /// A paid host's limits and today's spend.
+    public var spend: HostSpend?
 
     public init(id: String, model: ModelInfo? = nil, state: HostState, slots: Int = 0, capacity: Int = 0,
                 active: Int = 0, completed: Int = 0, failures: FailureCounts = FailureCounts(),
@@ -325,7 +327,7 @@ public struct HostSnapshot: Sendable, Equatable, Identifiable {
                 freeSeconds: Double = 0, held: Int = 0, prefetched: Int = 0, hardware: HardwareInfo? = nil,
                 utilization: Double? = nil, requestSeconds: Percentiles? = nil, busySlotSeconds: Double = 0,
                 slotSeconds: Double = 0, rejoined: Int = 0, lastFailure: HostFailure? = nil,
-                pace: HostPace = HostPace(), backstop: BackstopCounts = BackstopCounts()) {
+                pace: HostPace = HostPace(), backstop: BackstopCounts = BackstopCounts(), spend: HostSpend? = nil) {
         self.id = id
         self.model = model
         self.state = state
@@ -350,6 +352,7 @@ public struct HostSnapshot: Sendable, Equatable, Identifiable {
         self.rejoined = rejoined
         self.lastFailure = lastFailure
         self.backstop = backstop
+        self.spend = spend
     }
 
     /// Requests that failed because of the host.
@@ -2011,7 +2014,7 @@ public actor Scheduler {
                             utilization: activity[id].flatMap { ActivityTotals($0.since(cutoff)).utilization },
                             requestSeconds: Percentiles(e.durations.filter { $0.at > cutoff }.map(\.seconds)),
                             busySlotSeconds: e.busySlotTime, slotSeconds: e.slotTime, rejoined: e.rejoined,
-                            lastFailure: e.lastFailure, pace: e.pace, backstop: e.backstop)
+                            lastFailure: e.lastFailure, pace: e.pace, backstop: e.backstop, spend: e.host.spend)
     }
 
     public func snapshot() -> SchedulerSnapshot {
