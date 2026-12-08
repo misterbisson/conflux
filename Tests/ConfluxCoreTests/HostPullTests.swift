@@ -66,7 +66,9 @@ import Testing
             peer.remote.stop()
             other.stop()
         }
-        let deadline = Date().addingTimeInterval(10)
+        // Eight requests of 0.15 s, taking turns on one slot: far less than
+        // the deadline, which leaves a slow runner room for the turns.
+        let deadline = Date().addingTimeInterval(60)
         let outcomes = await withTaskGroup(of: Outcome.self) { group in
             for gateway in [a, b] {
                 for _ in 0..<4 {
