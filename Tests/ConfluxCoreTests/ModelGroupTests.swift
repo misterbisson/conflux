@@ -120,10 +120,9 @@ import Testing
         for group in groups {
             let choice = ModelChoice(model: group.id, preference: nil)
             let reached = models.filter { choice.place($0, backstops: true) != nil }.map(\.id).sorted()
-            #expect(group.members.map(\.id) == reached, "\(group.id)")
+            #expect(group.members == reached, "\(group.id)")
             let before = models.filter { choice.place($0, backstops: false) != nil }.map(\.id)
-            #expect(Set(group.members.map(\.id)).subtracting(before) == Set(group.backstops.map(\.id)),
-                    "\(group.id)")
+            #expect(Set(group.members).subtracting(before) == Set(group.backstops), "\(group.id)")
         }
     }
 
@@ -148,5 +147,65 @@ import Testing
         let down = FakeHost(id: "down", model: "down", availability: .failed("self-check failed"))
         let entries = try #require(try await listing([down])["groups"] as? [[String: Any]])
         #expect(entries.isEmpty)
+    }
+
+    /// Two hosts serving one model, labelled differently, are each matched
+    /// on their own labels, as the scheduler matches them.
+    @Test func oneModelOnTwoHostsIsMatchedOnEach() async throws {
+        let mac = FakeHost(id: "mac", model: "afm-3-core", contentFilter: true)
+        mac.label(tags: ["image-description"], answers: .backstop, contextTokens: 8192)
+        let ipad = FakeHost(id: "ipad", model: "afm-3-core", contentFilter: true)
+        ipad.label(contextTokens: 4096)
+        ipad.refuse(tools: true)
+        for order in [[mac, ipad], [ipad, mac]] {
+            let all = try await groups(order)
+            let any = try #require(all["any"])
+            #expect(any["members"] as? [String] == ["afm-3-core"])
+            // The iPad's answers any, so it isn't a backstop there.
+            #expect(any["backstops"] as? [String] == [])
+            let guarantees = try #require(any["guarantees"] as? [String: Any])
+            #expect(guarantees["context_tokens"] as? Int == 4096)
+            #expect(guarantees["tools"] as? Bool == false)
+            // Only the Mac's carries the tag: the iPad's isn't reached.
+            let description = try #require(all["any+image-description"])
+            #expect(description["members"] as? [String] == ["afm-3-core"])
+            #expect(description["backstops"] as? [String] == ["afm-3-core"])
+            let tagged = try #require(description["guarantees"] as? [String: Any])
+            #expect(tagged["context_tokens"] as? Int == 8192)
+            #expect(tagged["tools"] as? Bool == true)
+        }
+        // A backstop on every host it's reached on is one.
+        ipad.label(answers: .backstop, contextTokens: 4096)
+        #expect(try await groups([mac, ipad])["any"]?["backstops"] as? [String] == ["afm-3-core"])
+    }
+
+    /// A member out of service for now, at its rate or paused, stays in
+    /// its groups, so a group doesn't promise more for a minute.
+    @Test func aMemberOutOfServiceForNowStays() async throws {
+        let small = FakeHost(id: "small", model: "small")
+        small.label(contextTokens: 8192)
+        let paid = FakeHost(id: "paid", model: "paid/up-model", capabilities: [.text],
+                            availability: .limited(until: Date().addingTimeInterval(30), "at its rate"))
+        paid.label(answers: .backstop, contextTokens: 131_072)
+        paid.edit { $0.paid = true; $0.remote = true }
+        let paused = FakeHost(id: "paused", model: "paused", availability: .paused("memory pressure"))
+        paused.label(contextTokens: 2048)
+        let down = FakeHost(id: "down", model: "down", availability: .failed("self-check failed"))
+        down.label(contextTokens: 1024)
+        let any = try #require(try await groups([small, paid, paused, down])["any"])
+        #expect(any["members"] as? [String] == ["paid/up-model", "paused", "small"])
+        #expect(any["backstops"] as? [String] == ["paid/up-model"])
+        #expect(any["paid"] as? Bool == true)
+        let guarantees = try #require(any["guarantees"] as? [String: Any])
+        #expect(guarantees["local"] as? Bool == false)
+        #expect(guarantees["context_tokens"] as? Int == 2048)
+    }
+
+    /// A tag a request can't name, from a peer that doesn't hold to the
+    /// rules, or a fact's name, gets no group.
+    @Test func noGroupForATagARequestCantName() async throws {
+        let peer = FakeHost(id: "peer", model: "peer")
+        peer.edit { $0.tags = ["Not A Tag", "local", "vision", "writing"] }
+        #expect(try await groups([peer]).keys.sorted() == ["any", "any+writing"])
     }
 }

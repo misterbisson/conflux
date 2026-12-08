@@ -423,8 +423,11 @@ take ([Send a deadline](#send-a-deadline)).
 - **Check a group before relying on it.** *Built.* `/v1/models` lists
   `any` and each `any+<tag>` in `groups`, beside the models in `data`, with
   the members a request naming it reaches, which of them are backstops,
-  whether any costs money, and what all of them guarantee. A group is
-  listed only while a model it reaches is served:
+  whether any costs money, and what all of them guarantee, on every host
+  it's reached on. A model that's out of service for now, such as a paid
+  one at its rate, stays in its groups, so a group doesn't promise more for
+  a minute. A group is listed while a host serving a model it reaches is in
+  the mesh:
 
   ```json
   {

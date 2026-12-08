@@ -863,6 +863,20 @@ public actor Scheduler {
         }
     }
 
+    /// Each host's model, as it's matched: one per host, so a model two
+    /// hosts label differently appears twice. Every host that serves or
+    /// will again, limited, paused or busy, but not one that failed or is
+    /// gone. For the groups in `/v1/models`, which shouldn't change with a
+    /// moment's availability.
+    public func hostModels() -> [ModelInfo] {
+        entries.values.compactMap { entry in
+            switch entry.availability {
+            case .failed, .offline: nil
+            default: entry.model
+            }
+        }
+    }
+
     // MARK: Requests
 
     /// Runs one request: finds a host, waits for a slot if it's worth

@@ -74,12 +74,9 @@ public final class Gateway: Sendable {
         if !served.contains(where: { $0.id == AppleModelHost.alias }) {
             list(.exact(AppleModelHost.alias), "Apple's on-device model, whichever one a device runs")
         }
-        // `any`, and each tag a served model carries, with the models each
-        // reaches and what all of them guarantee. The tags are listed in
-        // `data` too, as aliases: the vocabulary's in its order, then the
-        // owner's own.
-        let groups = ModelGroup.groups(among: served)
-        for group in groups {
+        // One for each tag a served model carries: the vocabulary's in its
+        // order, then the owner's own.
+        for group in ModelGroup.groups(among: served) {
             guard let tag = group.tag else { continue }
             if let promise = ModelTag.vocabulary.first(where: { $0.id == tag })?.promise {
                 data.append(Gateway.alias(group.id, "any model trusted to " + promise.prefix(1).lowercased()
@@ -110,6 +107,10 @@ public final class Gateway: Sendable {
             data.append(["id": entry.model.id, "object": "model", "created": 0, "owned_by": "conflux",
                          "conflux": conflux])
         }
+        // `any`, and each tag, with the models each reaches and what all of
+        // them guarantee, matched on each host's own model, and counting the
+        // hosts out of service for now.
+        let groups = ModelGroup.groups(among: await scheduler.hostModels())
         return .json(200, ["object": "list", "data": data, "groups": groups.map(\.json)])
     }
 
