@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.16.0](https://github.com/misterbisson/conflux/compare/v0.15.0...v0.16.0) (2026-12-08)
+
+
+### Features
+
+* let a model answer as a backstop, taking requests only when no other model can ([#145](https://github.com/misterbisson/conflux/issues/145)) ([9ff3a70](https://github.com/misterbisson/conflux/commit/9ff3a7023836643602e153b6d28f9f5e77a47d3a))
+* let a paid model answer as a backstop by default, never for a request that asks for local ([#147](https://github.com/misterbisson/conflux/issues/147)) ([caf9a90](https://github.com/misterbisson/conflux/commit/caf9a90ad0a5bc9b6992ac4c0aeb2aedb36c6ac2))
+* list each group in /v1/models with its members and what all of them guarantee ([#148](https://github.com/misterbisson/conflux/issues/148)) ([cfd1306](https://github.com/misterbisson/conflux/commit/cfd1306e95377d05e6e12f137aaa2f1d36c5224b))
+* reach a paid OpenAI-compatible endpoint's models by exact ID, within a rate and daily cap ([#143](https://github.com/misterbisson/conflux/issues/143)) ([53a745f](https://github.com/misterbisson/conflux/commit/53a745f76e661e314c16d9e02ed34088654158ef))
+* send a request only to models that can take what it sends, with 400 at once when none can ([#142](https://github.com/misterbisson/conflux/issues/142)) ([3421c50](https://github.com/misterbisson/conflux/commit/3421c504c153f372e159888fa9a331855ca80349))
+* share a paid endpoint with your devices, its key and limits kept on the Mac that holds them ([#149](https://github.com/misterbisson/conflux/issues/149)) ([9d50bc4](https://github.com/misterbisson/conflux/commit/9d50bc41cab0b89361830a0632a819632ade0c44))
+* show each paid endpoint's requests, tokens and billed tiers today, in /health and the window ([#150](https://github.com/misterbisson/conflux/issues/150)) ([403570d](https://github.com/misterbisson/conflux/commit/403570d240b37041d400b8f3a8e2c463273fd3f5))
+
+
+### Bug Fixes
+
+* keep a shared paid endpoint from older gateways, and redact a key echoed with JSON escapes ([#152](https://github.com/misterbisson/conflux/issues/152)) ([25d637d](https://github.com/misterbisson/conflux/commit/25d637ddb543bc9832e4fd1949fc3dac5aed7b33))
+* let a paid endpoint's own fields win over a request's, and count n choices as n requests ([#146](https://github.com/misterbisson/conflux/issues/146)) ([3028d11](https://github.com/misterbisson/conflux/commit/3028d112e3820ad0aeb2d226810e98a3b569eae1))
+* match each host on its own model in groups, and keep members out of service for now ([#151](https://github.com/misterbisson/conflux/issues/151)) ([dcb824d](https://github.com/misterbisson/conflux/commit/dcb824d0a2756c872a3d08d1894c03ac6dd364df))
+
 ## [0.15.0](https://github.com/misterbisson/conflux/compare/v0.14.0...v0.15.0) (2026-11-18)
 
 
