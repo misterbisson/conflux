@@ -292,7 +292,10 @@ A new or changed model, or a new key, is checked once, with three short
 paid requests, the [self-check](#if-the-self-check-fails), and the result
 is remembered: unchanged, it isn't checked again at the next launch. A
 model that fails isn't served. Nothing else is sent to see whether an
-endpoint is up.
+endpoint is up. **Check Again**, under a model that failed, checks it
+again. A model that answered the check but misread it, as a large model
+can by reading random letters as a word, also offers **Serve Anyway**: it's
+served from then on, and changing its settings or key checks it again.
 
 When an endpoint has used its requests for the minute, its models are
 Busy until the next is allowed; for the day, Paused until local midnight,

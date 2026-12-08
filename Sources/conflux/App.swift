@@ -603,6 +603,25 @@ final class AppModel: ObservableObject {
         return snapshot?.hosts.first { $0.id == id }
     }
 
+    /// Checks one of an endpoint's models again: a few paid requests.
+    func checkAgain(_ endpoint: Endpoint, _ model: EndpointModel) {
+        let id = EndpointHost.hostID(endpoint: endpoint.name, model: model.upstreamID)
+        Task { [node] in await node.checkEndpointModelAgain(id) }
+    }
+
+    /// Serves one of an endpoint's models though its self-check failed.
+    func serveAnyway(_ endpoint: Endpoint, _ model: EndpointModel) {
+        node.serveEndpointModelAnyway(EndpointHost.hostID(endpoint: endpoint.name, model: model.upstreamID))
+        objectWillChange.send()
+    }
+
+    /// The failed self-check one of an endpoint's models is served despite,
+    /// or nil.
+    func servedDespite(_ endpoint: Endpoint, _ model: EndpointModel) -> String? {
+        guard running else { return nil }
+        return node.endpointModelServedDespite(EndpointHost.hostID(endpoint: endpoint.name, model: model.upstreamID))
+    }
+
     /// Saves an endpoint, and a key if one was typed, into the keychain, and
     /// serves it at once while conflux runs. Returns what went wrong, if
     /// anything did.

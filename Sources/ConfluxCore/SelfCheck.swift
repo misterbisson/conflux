@@ -128,8 +128,15 @@ public enum SelfCheck {
             }
         }
         guard let first = misses.first else { return nil }
-        return "\(misses.count) of \(probes) misread; \(first)"
+        return "\(misses.count) of \(probes) \(misreadWord); \(first)"
     }
+
+    private static let misreadWord = "misread"
+
+    /// Whether a check failed because the model misread what it was sent,
+    /// and not because it answered with an error or not at all: the one
+    /// failure its owner may judge good enough for what they ask of it.
+    public static func isMisread(_ problem: String) -> Bool { problem.contains(" \(misreadWord); ") }
 
     /// llama.cpp's own suggestions for a model that may read its input
     /// badly, from its warnings: "if you encounter problems with accuracy,

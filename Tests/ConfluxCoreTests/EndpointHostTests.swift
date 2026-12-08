@@ -450,6 +450,66 @@ func errorCode(_ reply: HostReply) -> String? { (json(reply.body)["error"] as? [
         guard case .failed = await remembered.availability else { Issue.record("not remembered"); return }
         #expect(upstream.requests.count == failed)
     }
+
+    /// A model that reads random letters as a word, as a large model can.
+    static func wordReader(_ request: HTTPRequest) -> HTTPResponse { Upstream.chat("NIVEAU") }
+
+    @Test func itsOwnerCanServeAModelThatMisreadAndCheckItAgain() async throws {
+        let upstream = try await Upstream.start(Self.wordReader)
+        defer { upstream.stop() }
+        let checks = EndpointChecks(url: FileManager.default.temporaryDirectory
+            .appending(path: "conflux-checks-\(UUID().uuidString).json"))
+        let endpoint = testEndpoint(upstream.url, models: [EndpointModel(upstreamID: "up-model")])
+        let key = fakeKey()
+        let host = testHost(endpoint, key: key, checks: checks)
+        await host.start()
+        guard case .failed(let why) = await host.availability else { Issue.record("not failed"); return }
+        #expect(SelfCheck.isMisread(why))
+        #expect(host.servedDespite == nil)
+
+        // Served anyway, with nothing sent.
+        let checked = upstream.requests.count
+        host.serveAnyway()
+        #expect(await host.availability == .available)
+        #expect(host.servedDespite?.contains("NIVEAU") == true)
+        #expect(upstream.requests.count == checked)
+
+        // It holds at the next launch, with no check.
+        let relaunched = testHost(endpoint, key: key, checks: EndpointChecks(url: checks.url))
+        await relaunched.start()
+        #expect(await relaunched.availability == .available)
+        #expect(relaunched.servedDespite != nil)
+        #expect(upstream.requests.count == checked)
+
+        // A change to what was checked checks it again, and isn't served.
+        var changed = endpoint
+        changed.models[0].contextTokens = 8192
+        let changedHost = testHost(changed, key: key, checks: checks)
+        await changedHost.start()
+        guard case .failed = await changedHost.availability else { Issue.record("served unchecked"); return }
+        #expect(upstream.requests.count == checked * 2)
+
+        // Checking again forgets the owner's choice, and passes once it reads.
+        upstream.answer(Self.reader)
+        await relaunched.checkAgain()
+        #expect(upstream.requests.count == checked * 3)
+        #expect(await relaunched.availability == .available)
+        #expect(relaunched.servedDespite == nil)
+    }
+
+    @Test func aModelTheEndpointRefusedCantBeServedAnyway() async throws {
+        let upstream = try await Upstream.start { _ in Upstream.error(401, "bad key") }
+        defer { upstream.stop() }
+        let checks = EndpointChecks(url: FileManager.default.temporaryDirectory
+            .appending(path: "conflux-checks-\(UUID().uuidString).json"))
+        let host = testHost(testEndpoint(upstream.url, models: [EndpointModel(upstreamID: "up-model")]), checks: checks)
+        await host.start()
+        guard case .failed(let why) = await host.availability else { Issue.record("not failed"); return }
+        #expect(!SelfCheck.isMisread(why))
+        host.serveAnyway()
+        guard case .failed = await host.availability else { Issue.record("served a refused model"); return }
+        #expect(host.servedDespite == nil)
+    }
 }
 
 @Suite struct RequestBudgetTests {
