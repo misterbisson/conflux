@@ -101,7 +101,7 @@ public final class RemoteHost: InferenceHost, @unchecked Sendable {
                     return .failed("the peer runs conflux protocol \(status.protocol), and this Mac \(HostProtocol.version)")
                 }
                 guard mine(status) else { return .offline }
-                return status.hostAvailability
+                return status.hostAvailability(received: lock.withLock { statusAt })
             }
             if let problem = await link.problem { return .starting("can't reach the peer: \(problem)") }
             return .starting(misses > 0 ? "the peer isn't answering" : "connecting to the peer")
@@ -257,7 +257,8 @@ public final class RemoteHost: InferenceHost, @unchecked Sendable {
             link.reconnect()
             throw HostError.unavailable("the peer didn't answer: \(error.localizedDescription)")
         }
-        take(slots: response.value(forHTTPHeaderField: HostProtocol.slotsHeader))
+        take(slots: response.value(forHTTPHeaderField: HostProtocol.slotsHeader),
+             limited: response.value(forHTTPHeaderField: HostProtocol.limitedHeader).flatMap(Double.init))
         let message = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])
             .flatMap { ($0["error"] as? [String: Any])?["message"] as? String } ?? "status \(response.statusCode)"
         switch response.value(forHTTPHeaderField: HostProtocol.outcomeHeader) {
@@ -293,14 +294,16 @@ public final class RemoteHost: InferenceHost, @unchecked Sendable {
     }
 
     /// How the peer's slots stand, from a completion's answer: newer than
-    /// the last status if its generation is.
-    func take(slots header: String?) {
+    /// the last status if its generation is. So is how long the host is
+    /// limited, which an answer without the header says it isn't.
+    func take(slots header: String?, limited: Double? = nil) {
         let numbers = header?.split(separator: " ").compactMap { Int($0) } ?? []
         guard numbers.count == 4 else { return }
         let updated = lock.withLock { () -> Bool in
             guard answering, var status, mine(status), let generation = status.generation, numbers[0] > generation
             else { return false }
             (status.generation, status.capacity, status.active, status.held) = (numbers[0], numbers[1], numbers[2], numbers[3])
+            status.limitedSeconds = limited
             self.status = status
             statusAt = Date()
             return true

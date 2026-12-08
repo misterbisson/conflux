@@ -288,7 +288,12 @@ public final class EndpointHost: InferenceHost, @unchecked Sendable {
                 throw HostError.unavailable("the endpoint didn't answer in \(Int(seconds.rounded())) s")
             }
             defer { group.cancelAll() }
-            guard let first = try await group.next() else { throw CancellationError() }
+            guard var first = try await group.next() else { throw CancellationError() }
+            // An answer that echoes the key, even a 200, has it taken out
+            // before it goes anywhere: to a client, a log, or a peer.
+            if let key, !key.value.isEmpty, first.body.range(of: Data(key.value.utf8)) != nil {
+                first.body = Data(key.redact(String(decoding: first.body, as: UTF8.self)).utf8)
+            }
             return first
         }
     }
