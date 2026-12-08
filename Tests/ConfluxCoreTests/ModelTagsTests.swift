@@ -213,7 +213,9 @@ import Testing
         let large = FakeHost(id: "large", model: "large")
         large.label(tags: ["editorial"], answers: .asked)
         let scheduler = await Scheduler.with([large, small])
-        let deadline = Date().addingTimeInterval(5)
+        // Far longer than the test takes, since the gate frees small's slot,
+        // so a slow runner doesn't run out before then.
+        let deadline = Date().addingTimeInterval(30)
         let first = Task { await scheduler.submit(Data(), choice: ModelChoice(model: "any", preference: nil),
                                                   deadline: deadline, key: nil) }
         #expect(await eventually { small.callCount == 1 })

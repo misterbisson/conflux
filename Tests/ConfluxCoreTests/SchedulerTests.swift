@@ -137,22 +137,25 @@ import Testing
     }
 
     @Test func answersBusyBeforeTheDeadline() async {
-        // The scheduler answers `margin` before the deadline. A wide margin
-        // leaves room for a slow runner to wake late and still be in time.
+        // The scheduler answers `margin` before the deadline: two seconds in.
+        // A wide margin leaves room for a slow runner to wake late and still
+        // be in time.
         var config = SchedulerConfig()
-        config.margin = 2
-        let host = FakeHost(id: "h", behavior: FakeHost.reply(after: 5))
+        config.margin = 4
+        let gate = Gate()
+        let host = FakeHost(id: "h", behavior: gate.reply())
         let scheduler = await Scheduler.with([host], config: config)
         let first = Task { await scheduler.submit(Data(), choice: any, deadline: nil, key: nil) }
         // Busy CI runners can start the first late: wait until it holds the slot.
         while await scheduler.snapshot().hosts.first?.active == 0 { try? await Task.sleep(for: .milliseconds(10)) }
         let start = Date()
-        let outcome = await scheduler.submit(Data(), choice: any, deadline: Date().addingTimeInterval(3), key: nil)
+        let outcome = await scheduler.submit(Data(), choice: any, deadline: Date().addingTimeInterval(6), key: nil)
         let elapsed = Date().timeIntervalSince(start)
+        await gate.release()
+        _ = await first.value
         guard case .busy(let retryAfter) = outcome else { Issue.record("\(outcome)"); return }
         #expect(retryAfter >= 1)
-        #expect(elapsed < 3, "answered in \(elapsed) s, past the deadline")
-        _ = await first.value
+        #expect(elapsed < 6, "answered in \(elapsed) s, past the deadline")
     }
 
     @Test func requestsWithoutADeadlineWaitTheDefault() async {
@@ -177,7 +180,8 @@ import Testing
     @Test func waitingRequestsGetTheNextFreeSlot() async {
         let host = FakeHost(id: "h", behavior: FakeHost.reply(after: 0.2))
         let scheduler = await Scheduler.with([host])
-        let deadline = Date().addingTimeInterval(5)
+        // Far longer than the two take, so a slow runner doesn't run out.
+        let deadline = Date().addingTimeInterval(30)
         async let a = scheduler.submit(Data(), choice: any, deadline: deadline, key: nil)
         async let b = scheduler.submit(Data(), choice: any, deadline: deadline, key: nil)
         let outcomes = await [a, b]

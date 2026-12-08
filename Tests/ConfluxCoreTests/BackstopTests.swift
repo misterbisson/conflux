@@ -94,10 +94,13 @@ import Testing
         let big = backstop()
         let scheduler = await Scheduler.with([big, small])
         await scheduler.setTypical(0.5, for: "small")
-        await scheduler.setTypical(0.5, for: "backstop")
+        // It stops waiting twice the backstop's time before the deadline,
+        // less the margin: a second in. The six seconds after that are for a
+        // slow runner to wake late and still have the backstop finish it.
+        await scheduler.setTypical(3, for: "backstop")
         let first = Task { await scheduler.submit(Data(), choice: any, deadline: nil, key: nil) }
         #expect(await eventually { small.callCount == 1 })
-        let outcome = await scheduler.submit(Data(), choice: any, deadline: Date().addingTimeInterval(4), key: nil)
+        let outcome = await scheduler.submit(Data(), choice: any, deadline: Date().addingTimeInterval(8), key: nil)
         guard let (reply, model) = completed(outcome) else { return }
         #expect(model.id == "big")
         #expect(reply.backstop == .deadline)
@@ -203,9 +206,13 @@ import Testing
         #expect(await eventually { await scheduler.snapshot().queued == 1 })
         // About twenty seconds for the running request, and twenty more for
         // the one ahead, on small's one slot. Counting the backstop's slot
-        // would halve the second part.
-        #expect(await scheduler.estimateWait(any) >= 39)
-        #expect(await scheduler.estimateWait(any, backstops: true) <= 31)
+        // would halve the second part. Both count down from when the first
+        // started, however late a slow runner gets here, so they're
+        // compared with each other.
+        let without = await scheduler.estimateWait(any)
+        let with = await scheduler.estimateWait(any, backstops: true)
+        #expect(without <= 40)
+        #expect(without - with >= 9, "\(without) s without backstops, \(with) s with")
         await gate.release()
         _ = await (first.value, second.value)
         #expect(big.callCount == 0)
@@ -487,7 +494,11 @@ import Testing
             if paidHost { peer.edit { $0.paid = true; $0.remote = true } }
             let scheduler = await Scheduler.with([peer])
             await scheduler.setTypical(0.2, for: "peer")
-            let outcome = await scheduler.submit(Data(), choice: any, deadline: Date().addingTimeInterval(3), key: nil)
+            // Long enough for the host that isn't paid that a slow runner
+            // still sees time to send it one ahead. The paid host is sent
+            // nothing, so its request waits out the deadline: kept short.
+            let deadline = Date().addingTimeInterval(paidHost ? 3 : 30)
+            let outcome = await scheduler.submit(Data(), choice: any, deadline: deadline, key: nil)
             if paidHost {
                 #expect(peer.prefetchCount == 0 && peer.callCount == 0, "sent ahead to a paid host")
                 if case .completed = outcome { Issue.record("a full paid host answered") }
