@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.16.1](https://github.com/misterbisson/conflux/compare/v0.16.0...v0.16.1) (2026-12-08)
+
+
+### Bug Fixes
+
+* let the owner serve a paid model that misread its check, or check it again ([39a1bff](https://github.com/misterbisson/conflux/commit/39a1bfffe250cf61dcc462c249afb96a06625181))
+
 ## [0.16.0](https://github.com/misterbisson/conflux/compare/v0.15.0...v0.16.0) (2026-12-08)
 
 
