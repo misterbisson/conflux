@@ -74,16 +74,19 @@ public final class Gateway: Sendable {
         if !served.contains(where: { $0.id == AppleModelHost.alias }) {
             list(.exact(AppleModelHost.alias), "Apple's on-device model, whichever one a device runs")
         }
-        // One for each tag a served model carries: the vocabulary's in its
-        // order, then the owner's own.
-        let tags = Set(served.flatMap(\.tags))
-        for tag in ModelTag.vocabulary.map(\.id) where tags.contains(tag) {
-            let promise = ModelTag.vocabulary.first { $0.id == tag }?.promise ?? ""
-            list(.needs(ModelChoice.Needs(tags: [tag])), "any model trusted to " + promise.prefix(1).lowercased()
-                 + promise.dropFirst())
-        }
-        for tag in tags.filter({ !ModelTag.isDocumented($0) }).sorted() {
-            list(.needs(ModelChoice.Needs(tags: [tag])), "any model its owner tagged \(tag)")
+        // `any`, and each tag a served model carries, with the models each
+        // reaches and what all of them guarantee. The tags are listed in
+        // `data` too, as aliases: the vocabulary's in its order, then the
+        // owner's own.
+        let groups = ModelGroup.groups(among: served)
+        for group in groups {
+            guard let tag = group.tag else { continue }
+            if let promise = ModelTag.vocabulary.first(where: { $0.id == tag })?.promise {
+                data.append(Gateway.alias(group.id, "any model trusted to " + promise.prefix(1).lowercased()
+                                          + promise.dropFirst()))
+            } else {
+                data.append(Gateway.alias(group.id, "any model its owner tagged \(tag)"))
+            }
         }
         for entry in models {
             var conflux: [String: Any] = [
@@ -107,7 +110,7 @@ public final class Gateway: Sendable {
             data.append(["id": entry.model.id, "object": "model", "created": 0, "owned_by": "conflux",
                          "conflux": conflux])
         }
-        return .json(200, ["object": "list", "data": data])
+        return .json(200, ["object": "list", "data": data, "groups": groups.map(\.json)])
     }
 
     /// `/health` for a client with the token: the mesh's and each host's
