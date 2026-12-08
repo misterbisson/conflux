@@ -189,6 +189,62 @@ func postChat(_ gateway: Gateway, _ body: Data, timeout: Int = 10) async -> HTTP
         #expect(!everything.contains(String(key.suffix(12))))
     }
 
+    /// A key with `/` and `+`, as base64-style keys have, echoed the way
+    /// some JSON encoders write it: `/` as `\/`, or every character as
+    /// `\uXXXX`. Neither reaches the peer, in any form.
+    @Test func aKeyEchoedEscapedIsTakenOutToo() async throws {
+        let key = "conflux/test+key/\(UUID().uuidString)+end"
+        let slashed = key.replacingOccurrences(of: "/", with: "\\/")
+        let escaped = key.unicodeScalars.map { String(format: "\\u%04x", $0.value) }.joined()
+        let upstream = try await Upstream.start { request in
+            let asked = String(decoding: request.body, as: UTF8.self)
+            func raw(_ status: Int, _ json: String) -> HTTPResponse {
+                HTTPResponse(status: status, headers: [("Content-Type", "application/json")], body: Data(json.utf8))
+            }
+            if asked.contains("slashed-200") {
+                return raw(200, #"{"id":"c","object":"chat.completion","model":"up-model-v1","choices":[{"index":0,"#
+                    + #""message":{"role":"assistant","content":"you sent \#(slashed)"},"finish_reason":"stop"}]}"#)
+            }
+            if asked.contains("escaped-200") {
+                return raw(200, #"{"id":"c","object":"chat.completion","model":"up-model-v1","choices":[{"index":0,"#
+                    + #""message":{"role":"assistant","content":"you sent \#(escaped)"},"finish_reason":"stop"}]}"#)
+            }
+            if asked.contains("escaped-400") {
+                return raw(400, #"{"error":{"message":"bad key \#(escaped)","type":"error"}}"#)
+            }
+            return HTTPResponse(status: 500, headers: [("Content-Type", "text/plain")],
+                                body: Data("internal error for \(slashed)".utf8))
+        }
+        defer { upstream.stop() }
+        let mac = try await SharingMac(endpoint: testEndpoint(upstream.url), key: key)
+        defer { mac.stop() }
+        let peer = await PeerGateway(mac)
+        defer { Task { await peer.stop() } }
+        #expect(await peer.sees("paid/up-model"))
+
+        var received: [Data] = []
+        for content in ["slashed-200", "escaped-200", "escaped-400", "plain-500"] {
+            let response = await postChat(peer.gateway, chatBody(extra: ["messages": [["role": "user", "content": content]]]))
+            received.append(response.body)
+        }
+        #expect(upstream.requests.allSatisfy { $0.header("Authorization") == "Bearer \(key)" })
+        let peerText = received.map { String(decoding: $0, as: UTF8.self) }.joined(separator: "\n")
+        #expect(peerText.contains("<key>"))
+        // As sent, and as each body reads once its JSON escapes are undone.
+        let decoded = received.compactMap { body -> String? in
+            guard let object = try? JSONSerialization.jsonObject(with: body, options: .fragmentsAllowed),
+                  let data = try? JSONSerialization.data(withJSONObject: object,
+                                                         options: [.fragmentsAllowed, .withoutEscapingSlashes])
+            else { return nil }
+            return String(decoding: data, as: UTF8.self)
+        }
+        #expect(decoded.count >= 3)
+        let everything = ([peerText] + mac.sent + decoded).joined(separator: "\n")
+        for form in [key, slashed, escaped, String(key.suffix(12))] {
+            #expect(!everything.contains(form), "the key reached the peer as \(form)")
+        }
+    }
+
     /// Done when, third part: both gateways together stay inside the rate,
     /// a request for `n` choices counting as `n`, and the one that finds it
     /// used answers 429 with when to try again, without counting the host
@@ -316,12 +372,14 @@ func postChat(_ gateway: Gateway, _ body: Data, timeout: Int = 10) async -> HTTP
         }
         #expect(upstream.requests.isEmpty)
 
-        // Sent to the host itself, as a gateway that didn't know would.
+        // Sent to the host itself, as a gateway that knew paid models but
+        // not this rule would.
         var request = URLRequest(url: mac.base.appending(path: HostProtocol.completePath))
         request.httpMethod = "POST"
         request.httpBody = chatBody(model: "any+local")
         request.setValue(mac.paid.id, forHTTPHeaderField: HostProtocol.hostHeader)
         request.setValue("deadline", forHTTPHeaderField: HostProtocol.backstopHeader)
+        request.setValue(HostProtocol.knows, forHTTPHeaderField: HostProtocol.knowsHeader)
         let (body, answer) = try await URLSession.shared.data(for: request)
         let http = try #require(answer as? HTTPURLResponse)
         #expect(http.statusCode == 400)
@@ -331,6 +389,56 @@ func postChat(_ gateway: Gateway, _ body: Data, timeout: Int = 10) async -> HTTP
 
         // Without local, it answers.
         #expect(await postChat(peer.gateway, chatBody(model: "any")).status == 200)
+        #expect(upstream.requests.count == 1)
+    }
+
+    /// A gateway that doesn't say it knows `paid` reads a paid model as a
+    /// model like any other, and could send it hedged copies, each billed.
+    /// So a shared endpoint is listed, and answers, only to a gateway that
+    /// says it knows, as this version's do. The device's own models are
+    /// served to every gateway as before.
+    @Test func aGatewayThatDoesntKnowPaidModelsNeverSeesTheSharedEndpoint() async throws {
+        let upstream = try await Upstream.start()
+        defer { upstream.stop() }
+        let mac = try await SharingMac(endpoint: testEndpoint(upstream.url, models: [EndpointModel(
+            upstreamID: "up-model", capabilities: [.text, .vision], answers: .any)]))
+        defer { mac.stop() }
+
+        func status(host: String? = nil, knows: Bool) async throws -> HostStatus {
+            var request = URLRequest(url: mac.base.appending(path: HostProtocol.statusPath))
+            if let host { request.setValue(host, forHTTPHeaderField: HostProtocol.hostHeader) }
+            if knows { request.setValue(HostProtocol.knows, forHTTPHeaderField: HostProtocol.knowsHeader) }
+            let (data, _) = try await URLSession.shared.data(for: request)
+            return try HostService.decoder.decode(HostStatus.self, from: data)
+        }
+        // This version's gateways say they know, and see both.
+        #expect(try await status(knows: true).hosts == [ConfluxNode.localHostID, mac.paid.id])
+        #expect(try await status(host: mac.paid.id, knows: true).model?.paid == true)
+        // One from before sees only the device's own model, and the endpoint
+        // as a host the device doesn't serve.
+        let before = try await status(knows: false)
+        #expect(before.hosts == [ConfluxNode.localHostID])
+        #expect(before.model?.id == "model-a")
+        let hidden = try await status(host: mac.paid.id, knows: false)
+        #expect(hidden.availability == "offline" && hidden.model == nil)
+
+        // Nor does it reach it, even by its exact ID.
+        var request = URLRequest(url: mac.base.appending(path: HostProtocol.completePath))
+        request.httpMethod = "POST"
+        request.httpBody = chatBody(model: "paid/up-model")
+        request.setValue(mac.paid.id, forHTTPHeaderField: HostProtocol.hostHeader)
+        let (_, answer) = try await URLSession.shared.data(for: request)
+        let http = try #require(answer as? HTTPURLResponse)
+        #expect(http.statusCode == 503)
+        #expect(http.value(forHTTPHeaderField: HostProtocol.outcomeHeader) == "unavailable")
+        #expect(upstream.requests.isEmpty)
+
+        // This version's gateway, through PeerHosts, sends the header and
+        // reaches it.
+        let peer = await PeerGateway(mac)
+        defer { Task { await peer.stop() } }
+        #expect(await peer.sees("paid/up-model"))
+        #expect(await postChat(peer.gateway, chatBody(model: "paid/up-model")).status == 200)
         #expect(upstream.requests.count == 1)
     }
 }
