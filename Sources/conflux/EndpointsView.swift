@@ -37,12 +37,30 @@ struct EndpointsSection: View {
                             .textSelection(.enabled)
                     }
                     ForEach(endpoint.models) { enabled in
+                        let host = model.endpointHost(endpoint, enabled)
+                        let despite = model.servedDespite(endpoint, enabled)
                         HStack(alignment: .firstTextBaseline) {
                             Text("\(endpoint.name)/\(enabled.upstreamID)").font(.caption.monospaced())
                                 .textSelection(.enabled)
                             Spacer()
-                            Text(state(of: model.endpointHost(endpoint, enabled)))
+                            Text(despite.map { "Served anyway, though \($0)" } ?? state(of: host))
                                 .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                                .textSelection(.enabled)
+                        }
+                        if model.running, despite != nil || Self.checkFailed(host) != nil {
+                            HStack {
+                                Spacer()
+                                Button("Check Again") { model.checkAgain(endpoint, enabled) }
+                                    .help("Checks the model again, with a few paid requests.")
+                                if Self.checkFailed(host) == .misread {
+                                    Button("Serve Anyway") { model.serveAnyway(endpoint, enabled) }
+                                        .help("""
+                                            Serves the model though it failed the check. Changing its settings or \
+                                            key checks it again.
+                                            """)
+                                }
+                            }
+                            .controlSize(.small)
                         }
                     }
                     if endpoint.models.isEmpty {
@@ -79,6 +97,17 @@ struct EndpointsSection: View {
         guard model.running else { return "Not running" }
         guard let host else { return "Not served" }
         return host.state.detail.map { "\(host.state.label): \($0)" } ?? host.state.label
+    }
+
+    /// How a paid model's self-check failed: the model misread, which its
+    /// owner may overrule, or the endpoint refused it or didn't answer.
+    enum CheckFailure { case misread, other }
+
+    static func checkFailed(_ host: HostSnapshot?) -> CheckFailure? {
+        guard case .failed(let why) = host?.state else { return nil }
+        if why.hasPrefix("self-check failed") { return SelfCheck.isMisread(why) ? .misread : .other }
+        if why.hasPrefix("can't check the model") { return .other }
+        return nil
     }
 
     static func new(_ preset: Endpoint.Preset) -> Endpoint {
@@ -142,11 +171,13 @@ struct EndpointEditor: View {
                 }
                 Section("Limits") {
                     LabeledContent("Requests a minute") {
-                        TextField("Required", value: $endpoint.requestsPerMinute, format: .number)
+                        TextField("Requests a minute", value: $endpoint.requestsPerMinute, format: .number, prompt: Text("Required"))
+                            .labelsHidden()
                             .frame(width: 90).multilineTextAlignment(.trailing)
                     }
                     LabeledContent("Requests a day") {
-                        TextField("Required", value: $endpoint.requestsPerDay, format: .number)
+                        TextField("Requests a day", value: $endpoint.requestsPerDay, format: .number, prompt: Text("Required"))
+                            .labelsHidden()
                             .frame(width: 90).multilineTextAlignment(.trailing)
                     }
                     Toggle("Set slots myself", isOn: Binding(get: { endpoint.slots != nil },
@@ -190,7 +221,8 @@ struct EndpointEditor: View {
                     }
                     Text("""
                         Enable each model you want reached, with its ID upstream, and say what it reads. A new or \
-                        changed model is checked once, with a few paid requests, and isn't served if it fails.
+                        changed model is checked once, with a few paid requests, and isn't served if it fails \
+                        unless you serve it anyway.
                         """)
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -238,7 +270,10 @@ struct EndpointEditor: View {
             TextField("URL", text: $endpoint.url)
             Toggle("Send a key", isOn: $endpoint.usesKey)
         }
-        LabeledContent("URL") { Text(endpoint.url).font(.caption.monospaced()).textSelection(.enabled) }
+        // A preset fills in the URL; a custom one is typed just above.
+        if endpoint.preset != .custom {
+            LabeledContent("URL") { Text(endpoint.url).font(.caption.monospaced()).textSelection(.enabled) }
+        }
     }
 
     @ViewBuilder var keyField: some View {
@@ -312,12 +347,15 @@ struct EndpointModelRows: View {
                                                 set: { model.capabilities = $0 ? [.text, .vision] : [.text] }))
             if model.capabilities.contains(.vision) {
                 LabeledContent("Largest image side") {
-                    TextField("1024", value: $model.maxImageDimension, format: .number)
+                    TextField("Largest image side", value: $model.maxImageDimension, format: .number,
+                              prompt: Text("1024"))
+                        .labelsHidden()
                         .frame(width: 90).multilineTextAlignment(.trailing)
                 }
             }
             LabeledContent("Context, in tokens") {
-                TextField("Unknown", value: $model.contextTokens, format: .number)
+                TextField("Context, in tokens", value: $model.contextTokens, format: .number, prompt: Text("Unknown"))
+                    .labelsHidden()
                     .frame(width: 90).multilineTextAlignment(.trailing)
             }
             Toggle("Declines some content", isOn: $model.contentFilter)

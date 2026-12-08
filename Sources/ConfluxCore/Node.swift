@@ -862,6 +862,28 @@ public final class ConfluxNode: @unchecked Sendable {
         // asking for one that's gone.
         if sharing { announce() }
     }
+
+    /// One paid model's host, by its host ID.
+    private func endpointHost(_ id: String) -> EndpointHost? { lock.withLock { endpointHosts[id]?.host } }
+
+    /// Checks a paid model again, as its owner asked: a few paid requests.
+    public func checkEndpointModelAgain(_ id: String) async {
+        guard let host = endpointHost(id) else { return }
+        events?.record("node", "\(id): checking again, as its owner asked")
+        await host.checkAgain()
+    }
+
+    /// Serves a paid model whose self-check failed, as its owner chose
+    /// (`EndpointHost.serveAnyway`).
+    public func serveEndpointModelAnyway(_ id: String) {
+        guard let host = endpointHost(id) else { return }
+        host.serveAnyway()
+        if let why = host.servedDespite { events?.record("node", "\(id): served anyway by its owner, though \(why)") }
+    }
+
+    /// The failed self-check a paid model is served despite, by its owner's
+    /// choice, or nil.
+    public func endpointModelServedDespite(_ id: String) -> String? { endpointHost(id)?.servedDespite }
     #endif
 
     private func stopMesh() async {

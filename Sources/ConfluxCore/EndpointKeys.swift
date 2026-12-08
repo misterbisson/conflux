@@ -180,6 +180,20 @@ public final class EndpointChecks: @unchecked Sendable {
         public var passed: Bool
         public var reason: String?
         public var at: Date
+        /// Its owner chose to serve the model though the check failed, for
+        /// what `reason` says. Nil in results from before it could.
+        public var servedAnyway: Bool?
+
+        public init(passed: Bool, reason: String? = nil, at: Date, servedAnyway: Bool? = nil) {
+            self.passed = passed
+            self.reason = reason
+            self.at = at
+            self.servedAnyway = servedAnyway
+        }
+
+        /// Whether the model is served: it passed, or its owner chose to
+        /// serve it though it didn't.
+        public var serves: Bool { passed || servedAnyway == true }
     }
 
     public let url: URL
@@ -199,7 +213,7 @@ public final class EndpointChecks: @unchecked Sendable {
     public func result(for hash: String) -> Result? { lock.withLock { results[hash] } }
 
     public func remember(_ result: Result, for hash: String) {
-        let data = lock.withLock { () -> Data? in
+        write { results in
             results[hash] = result
             // The latest hundred are plenty: older settings rarely come back.
             if results.count > 100 {
@@ -207,6 +221,17 @@ public final class EndpointChecks: @unchecked Sendable {
                     results[old.key] = nil
                 }
             }
+        }
+    }
+
+    /// Forgets a result, so the next start checks again.
+    public func forget(_ hash: String) {
+        write { $0[hash] = nil }
+    }
+
+    private func write(_ change: (inout [String: Result]) -> Void) {
+        let data = lock.withLock { () -> Data? in
+            change(&results)
             return try? JSONEncoder().encode(results)
         }
         guard let data else { return }

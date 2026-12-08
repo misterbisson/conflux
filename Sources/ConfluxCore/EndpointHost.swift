@@ -30,6 +30,9 @@ public final class EndpointHost: InferenceHost, @unchecked Sendable {
     private var typical: Double?
     private var observers: [@Sendable () -> Void] = []
     private var stopped = false
+    /// Counts starts, so a check waiting to try again gives way to one
+    /// its owner asked for since.
+    private var starts = 0
 
     /// What a request is assumed to take before one has completed, for
     /// working out slots from the rate.
@@ -110,13 +113,17 @@ public final class EndpointHost: InferenceHost, @unchecked Sendable {
     /// and otherwise takes its remembered result. Returns once the host is
     /// available or has failed.
     public func start() async {
+        let start = lock.withLock { () -> Int in
+            starts += 1
+            return starts
+        }
         if let keyProblem { return set(.failed(keyProblem)) }
         guard let checks else { return set(.available) }
-        let hash = EndpointChecks.hash(endpoint, settings, key: key)
+        let hash = checkHash
         if let known = checks.result(for: hash) {
-            return set(known.passed ? .available : .failed("self-check failed: \(known.reason ?? "unknown")"))
+            return set(known.serves ? .available : .failed("self-check failed: \(known.reason ?? "unknown")"))
         }
-        while !lock.withLock({ stopped }) {
+        while lock.withLock({ !stopped && starts == start }) {
             set(.starting("checking that the model reads its input"))
             let check = await selfCheck()
             switch check {
@@ -132,6 +139,37 @@ public final class EndpointHost: InferenceHost, @unchecked Sendable {
                 try? await Task.sleep(for: .seconds(300))
             }
         }
+    }
+
+    /// What its self-check's result is remembered against.
+    private var checkHash: String { EndpointChecks.hash(endpoint, settings, key: key) }
+
+    /// The failed self-check its owner chose to serve it despite, or nil
+    /// where it passed, failed and isn't served, or hasn't been checked.
+    public var servedDespite: String? {
+        guard let known = checks?.result(for: checkHash), !known.passed, known.servedAnyway == true else { return nil }
+        return known.reason ?? "unknown"
+    }
+
+    /// Serves it though its self-check failed, as its owner chose. Kept
+    /// with the result, so it holds at the next launch, and any change to
+    /// what was checked checks it again. Does nothing unless the model ran
+    /// the check and misread: a refused key, an error or no answer would
+    /// fail every request too.
+    public func serveAnyway() {
+        guard keyProblem == nil, let checks, var known = checks.result(for: checkHash), !known.passed,
+              SelfCheck.isMisread(known.reason ?? "") else { return }
+        known.servedAnyway = true
+        checks.remember(known, for: checkHash)
+        set(.available)
+    }
+
+    /// Forgets what its self-check found, and whether its owner chose to
+    /// serve it anyway, and checks it again: a few paid requests. Returns
+    /// once it's available or has failed.
+    public func checkAgain() async {
+        checks?.forget(checkHash)
+        await start()
     }
 
     public func stop() {

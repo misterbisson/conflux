@@ -1352,7 +1352,17 @@ it never saw as fluently over the internet as on a Mac. It's checked when
 it's added, when its settings or key change, though not its **Answers**
 setting, which changes nothing it checks, and not at every launch, since
 each check is paid for. The result is remembered, and a model that fails
-isn't served.
+isn't served, unless its owner chooses to serve it anyway.
+
+**A misread is the owner's to overrule.** The check asks for five random
+letters and digits, and a large model can read them as a word it knows:
+`NIVEAU` for `NLVEU`. It sees the image, and reads photographs well, yet
+fails. So a model that answered the check and misread it offers **Serve
+Anyway**, remembered with the result, so it holds at the next launch and
+any change to what was checked checks it again. A refused key, an error or
+no answer can't be overruled: every request would fail the same way.
+**Check Again** forgets the result, and the owner's choice, and checks it
+again, for a model that failed or one served anyway.
 
 ### What an answer says
 
