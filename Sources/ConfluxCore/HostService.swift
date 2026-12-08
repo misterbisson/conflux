@@ -56,6 +56,16 @@ public enum HostProtocol {
     /// status. A paid endpoint out of requests refuses one `busy`, and this
     /// tells the gateway how long to wait without waiting for the status.
     public static let limitedHeader = "Conflux-Limited"
+    /// On a status request, a completion or a cancel: what the gateway
+    /// knows of a model beyond what every gateway does, comma-separated.
+    /// `paid` says it reads `paid` and `remote` on a model and keeps their
+    /// rules: nothing sent ahead, no hedged copy, never a request for
+    /// `local`. A host lists a paid model, and answers for it, only to a
+    /// gateway that says so: one from before reads it as a model like any
+    /// other, and could send it hedged copies, each billed.
+    public static let knowsHeader = "Conflux-Knows"
+    /// What this version's gateways send in `Conflux-Knows`.
+    public static let knows = "paid"
 }
 
 /// What a host tells gateways about itself, polled every second.
@@ -255,12 +265,25 @@ final class HostService: Sendable {
     /// The host whose files it serves: the device's first, the model file's.
     var hostID: String? { hostIDs.first }
 
+    /// The hosts a gateway may use, the one it answers for by default
+    /// first: all of them for one that says it knows `paid`, and otherwise
+    /// all but the paid ones, which it would take for models like any other.
+    func hostIDs(for request: HTTPRequest) async -> [String] {
+        let ids = hostIDs
+        let knows = request.header(HostProtocol.knowsHeader)?.split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) } ?? []
+        if knows.contains("paid") { return ids }
+        let paid = await scheduler.paidHosts(among: ids)
+        return ids.filter { !paid.contains($0) }
+    }
+
     /// The host a request is for: the one `Conflux-Host` names, or the
-    /// first. Nil when it names one this device doesn't serve, or it serves
-    /// none.
-    func host(for request: HTTPRequest) -> String? {
-        guard let named = request.header(HostProtocol.hostHeader) else { return hostIDs.first }
-        return hostIDs.contains(named) ? named : nil
+    /// first, of those this gateway may use. Nil when it names one this
+    /// device doesn't serve it, or it serves it none.
+    func host(for request: HTTPRequest) async -> String? {
+        let ids = await hostIDs(for: request)
+        guard let named = request.header(HostProtocol.hostHeader) else { return ids.first }
+        return ids.contains(named) ? named : nil
     }
 
     func handle(_ request: HTTPRequest) async -> HTTPResponse {
@@ -269,10 +292,11 @@ final class HostService: Sendable {
             let after = request.header(HostProtocol.afterHeader).flatMap(Int.init)
             let wait = request.header(HostProtocol.waitHeader).flatMap(TimeInterval.init)
                 .map { min(max(0, $0), HostProtocol.longestWait) } ?? 0
-            var status = HostStatus(nil, generation: 0, hosts: hostIDs)
-            if let hostID = host(for: request) {
+            let visible = await hostIDs(for: request)
+            var status = HostStatus(nil, generation: 0, hosts: visible)
+            if let hostID = await host(for: request) {
                 let (host, generation) = await scheduler.status(of: hostID, after: after, wait: wait)
-                status = HostStatus(host, generation: generation, hosts: hostIDs)
+                status = HostStatus(host, generation: generation, hosts: visible)
                 // Listed but not in the scheduler: say which host this is.
                 status.host = hostID
                 // A paid endpoint's model runs on no hardware of the owner's.
@@ -310,7 +334,7 @@ final class HostService: Sendable {
     func complete(_ request: HTTPRequest) async -> HTTPResponse {
         let deadline = request.header(ContractHeader.timeout).flatMap(TimeInterval.init)
             .map { Date().addingTimeInterval($0) }
-        guard let hostID = host(for: request) else {
+        guard let hostID = await host(for: request) else {
             let message = request.header(HostProtocol.hostHeader).map { "this device doesn't serve \($0) now" }
                 ?? "this device serves no model"
             return HTTPResponse(status: 503, headers: [("Content-Type", "application/json"),

@@ -1922,6 +1922,18 @@ public actor Scheduler {
         return (hostSnapshot(hostID, since: Date().addingTimeInterval(-600)), generations[hostID, default: 0])
     }
 
+    /// Which of these hosts serve a paid model, which a peer's gateway sees
+    /// only if it knows `paid` (`HostProtocol.knowsHeader`).
+    func paidHosts(among ids: [String]) -> Set<String> {
+        Set(ids.filter { id in
+            #if os(macOS)
+            // An endpoint's host is paid whatever its model says now.
+            if entries[id]?.host is EndpointHost { return true }
+            #endif
+            return entries[id]?.model?.paid == true
+        })
+    }
+
     /// Until when one of this node's hosts takes no request, and why, when
     /// it's limited: a paid endpoint out of requests for the minute or the
     /// day, or whose provider said it's busy. Peers' gateways hear it in the

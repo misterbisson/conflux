@@ -291,9 +291,7 @@ public final class EndpointHost: InferenceHost, @unchecked Sendable {
             guard var first = try await group.next() else { throw CancellationError() }
             // An answer that echoes the key, even a 200, has it taken out
             // before it goes anywhere: to a client, a log, or a peer.
-            if let key, !key.value.isEmpty, first.body.range(of: Data(key.value.utf8)) != nil {
-                first.body = Data(key.redact(String(decoding: first.body, as: UTF8.self)).utf8)
-            }
+            if let key { first.body = key.redact(first.body) }
             return first
         }
     }

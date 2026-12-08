@@ -783,7 +783,10 @@ A device can serve more than one host to its peers: its model file and Apple's
 model. The first, the model file's, or Apple's model when there's no model
 file, answers every request that doesn't name a host, as it always has. Each
 request names any other in `Conflux-Host: <host>`, with the host's ID on the
-device, `apple` for Apple's model.
+device, `apple` for Apple's model. A gateway also says what it knows of a
+model beyond what every gateway does, in `Conflux-Knows`: `paid`, and a host
+lists a paid model it shares, and answers for it, only to a gateway that
+says it ([This Mac only, or shared](#this-mac-only-or-shared)).
 
 - `GET /conflux/0/host`: the host's model, availability, the slots it takes
   work in now, how many are busy, how many requests are held waiting for a
@@ -1244,6 +1247,13 @@ backstop declines a request no gateway marked for it, and a remote model
 declines one whose `model` asks for `local`, `unsuitable` with `local_only`,
 at no cost.
 
+**Only a gateway that knows paid models sees one.** A gateway from before
+them reads a paid model as a model like any other, and could send it hedged
+copies, each billed. So this version's gateways say `Conflux-Knows: paid` on
+every request to a host, and a host lists a shared endpoint's models in
+`hosts`, and answers for them, only to a gateway that says it. To any other,
+the device serves its own models, as before, and not the endpoint.
+
 **The limits reach every gateway.** A host out of requests says so in its
 status, `limited_seconds` beside the reason, so each gateway waits for its
 next allowed request as this Mac's does, sends the request elsewhere, or
@@ -1431,8 +1441,14 @@ Step 4, [sharing](#this-mac-only-or-shared):
 - **The host keeps the rules**: no request held for a paid host, even one
   marked `Conflux-Prefetch`, and a remote model declines a body asking for
   `local`. A paid model's status reports no hardware.
+- **`Conflux-Knows: paid`** on every status request, completion and cancel
+  from this version's `RemoteHost`. Without it, the host service leaves its
+  paid hosts out of `hosts` and answers for them as for a host it doesn't
+  serve.
 - **Keys** taken out of every answer that echoes one, a `200` included,
-  before it goes to a client, a log or a peer.
+  before it goes to a client, a log or a peer: as sent, with `/` escaped as
+  `\/`, and, in a JSON answer, in any string written with other escapes,
+  `\uXXXX` included, which is read as JSON to find them.
 
 ### Spend
 

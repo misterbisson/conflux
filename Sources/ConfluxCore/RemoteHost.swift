@@ -195,6 +195,7 @@ public final class RemoteHost: InferenceHost, @unchecked Sendable {
                 request.setValue(String(wait), forHTTPHeaderField: HostProtocol.waitHeader)
             }
             if let hostOnPeer { request.setValue(hostOnPeer, forHTTPHeaderField: HostProtocol.hostHeader) }
+            request.setValue(HostProtocol.knows, forHTTPHeaderField: HostProtocol.knowsHeader)
             let (data, response) = try await session.data(for: request)
             guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
             let status = try HostService.decoder.decode(HostStatus.self, from: data)
@@ -245,6 +246,7 @@ public final class RemoteHost: InferenceHost, @unchecked Sendable {
             request.setValue(backstop.rawValue, forHTTPHeaderField: HostProtocol.backstopHeader)
         }
         if let hostOnPeer { request.setValue(hostOnPeer, forHTTPHeaderField: HostProtocol.hostHeader) }
+        request.setValue(HostProtocol.knows, forHTTPHeaderField: HostProtocol.knowsHeader)
         request.setValue(options.id.uuidString, forHTTPHeaderField: HostProtocol.requestIDHeader)
         let data: Data, response: HTTPURLResponse
         do {
@@ -290,6 +292,7 @@ public final class RemoteHost: InferenceHost, @unchecked Sendable {
         request.httpMethod = "POST"
         request.setValue(id.uuidString, forHTTPHeaderField: HostProtocol.requestIDHeader)
         if let hostOnPeer { request.setValue(hostOnPeer, forHTTPHeaderField: HostProtocol.hostHeader) }
+        request.setValue(HostProtocol.knows, forHTTPHeaderField: HostProtocol.knowsHeader)
         _ = try? await session.data(for: request)
     }
 

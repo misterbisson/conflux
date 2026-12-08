@@ -28,6 +28,51 @@ public struct EndpointKey: Sendable, Equatable, CustomStringConvertible, CustomD
     func redact(_ text: String) -> String {
         value.isEmpty ? text : text.replacingOccurrences(of: value, with: "<key>")
     }
+
+    /// An answer's body with the key taken out wherever it's echoed: as
+    /// sent, with `/` escaped as `\/`, as many JSON encoders write it, or in
+    /// a JSON string written any other way, `\uXXXX` escapes included. A
+    /// body that holds none is returned as it came.
+    func redact(_ body: Data) -> Data {
+        guard !value.isEmpty else { return body }
+        var body = body
+        // Read as JSON, every escape is undone: a string holding the key
+        // has it taken out, and the body is written again.
+        if let object = try? JSONSerialization.jsonObject(with: body, options: .fragmentsAllowed) {
+            let (redacted, changed) = redactStrings(object)
+            if changed, let data = try? JSONSerialization.data(withJSONObject: redacted,
+                                                                options: [.fragmentsAllowed, .withoutEscapingSlashes]) {
+                body = data
+            }
+        }
+        for form in [value, value.replacingOccurrences(of: "/", with: "\\/")]
+        where body.range(of: Data(form.utf8)) != nil {
+            body = Data(String(decoding: body, as: UTF8.self).replacingOccurrences(of: form, with: "<key>").utf8)
+        }
+        return body
+    }
+
+    private func redactStrings(_ object: Any) -> (Any, Bool) {
+        switch object {
+        case let text as String:
+            return text.contains(value) ? (redact(text), true) : (text, false)
+        case let array as [Any]:
+            let items = array.map(redactStrings)
+            return (items.map(\.0), items.contains { $0.1 })
+        case let dictionary as [String: Any]:
+            var changed = false
+            var redacted: [String: Any] = [:]
+            for (name, item) in dictionary {
+                let (value, itemChanged) = redactStrings(item)
+                let key = name.contains(self.value) ? redact(name) : name
+                changed = changed || itemChanged || key != name
+                redacted[key] = value
+            }
+            return (redacted, changed)
+        default:
+            return (object, false)
+        }
+    }
 }
 
 /// Where paid endpoints' keys are kept: in the keychain, as a generic
