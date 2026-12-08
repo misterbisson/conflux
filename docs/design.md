@@ -473,11 +473,17 @@ only when asked included, and `any` every model not held back. Both reach
 backstops, last. `/v1/models` lists each group in `groups` beside `data`, so
 a client that builds a list of models from `data` doesn't show groups as
 models: `any`, then the vocabulary's tags in its order, then the owner's
-own, each only while a model it reaches is served. Each group has `id`, the
-name to send; `tag`, except for `any`; `members`, the IDs of the models it
-reaches; `backstops`, those of them that answer only as a backstop; `paid`,
-whether any of them costs money; and `guarantees`, what every member holds
-to, backstops included, since a request can reach them:
+own. A group is listed while a host serving a model it reaches is in the
+mesh: one at its rate, paused or busy counts, so a group doesn't change
+with a moment's availability, and one that failed or left doesn't. Each
+host is matched on its own model, as the gateway matches requests, so a
+model two hosts label differently is a member if either host's copy is
+reached, and a backstop only if every copy reached is one. Each group has
+`id`, the name to send; `tag`, except for `any`; `members`, the IDs of the
+models it reaches; `backstops`, those of them that answer only as a
+backstop; `paid`, whether any of them costs money; and `guarantees`, what
+every member holds to on every host it's reached on, backstops included,
+since a request can reach them:
 
 | Guarantee | Every member |
 |---|---|
