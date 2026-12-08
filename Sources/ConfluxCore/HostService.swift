@@ -51,6 +51,11 @@ public enum HostProtocol {
     /// exact ID, so a gateway from before backstops can't send it work
     /// first.
     public static let backstopHeader = ContractHeader.backstop
+    /// On a completion's answer: seconds until the host takes its next
+    /// request, when it's allowed none now, as `limited_seconds` says in a
+    /// status. A paid endpoint out of requests refuses one `busy`, and this
+    /// tells the gateway how long to wait without waiting for the status.
+    public static let limitedHeader = "Conflux-Limited"
 }
 
 /// What a host tells gateways about itself, polled every second.
@@ -93,6 +98,14 @@ struct HostStatus: Codable, Equatable {
     /// for by default first. A gateway asks for the others by name, with
     /// `Conflux-Host`. Nil from hosts before it was added.
     var hosts: [String]?
+    /// Seconds until the host takes its next request, when it's allowed
+    /// none now: a paid endpoint that used its requests for the minute or
+    /// the day, or whose provider said it's busy. `detail` says which. Its
+    /// requests are counted here, whichever gateway sent them, so every
+    /// gateway waits. `availability` says what gateways from before it was
+    /// added read: `available` with no capacity for a wait of a minute or
+    /// less, and `paused` for a longer one.
+    var limitedSeconds: Double?
 
     init(_ host: HostSnapshot?, generation: Int? = nil, hardware: HardwareInfo? = HardwareInfo.current,
          hosts: [String]? = nil) {
@@ -123,6 +136,16 @@ struct HostStatus: Codable, Equatable {
         case .offline:
             (availability, detail) = ("offline", nil)
         }
+    }
+
+    /// What the status says, received at `received`: limited until then
+    /// plus `limited_seconds`, while that's still ahead.
+    func hostAvailability(received: Date) -> HostAvailability {
+        if let limitedSeconds, availability == "available" || availability == "paused" {
+            let until = received.addingTimeInterval(limitedSeconds)
+            if until > Date() { return .limited(until: until, detail ?? "limited") }
+        }
+        return hostAvailability
     }
 
     var hostAvailability: HostAvailability {
@@ -252,6 +275,12 @@ final class HostService: Sendable {
                 status = HostStatus(host, generation: generation, hosts: hostIDs)
                 // Listed but not in the scheduler: say which host this is.
                 status.host = hostID
+                // A paid endpoint's model runs on no hardware of the owner's.
+                if host?.model?.remote == true { status.hardware = nil }
+                if let limit = await scheduler.limit(of: hostID) {
+                    status.limitedSeconds = max(0, limit.until.timeIntervalSinceNow)
+                    status.detail = limit.reason
+                }
             } else if let named = request.header(HostProtocol.hostHeader) {
                 status.detail = "this device doesn't serve \(named) now"
                 if after != nil { try? await Task.sleep(for: .seconds(wait)) }
@@ -313,12 +342,15 @@ final class HostService: Sendable {
         }
         if let id { running.finish(id) }
         let (host, generation) = await scheduler.status(of: hostID, after: nil, wait: 0)
-        let slots = (HostProtocol.slotsHeader,
-                     "\(generation) \(host?.capacity ?? 0) \(host?.active ?? 0) \(host?.held ?? 0)")
+        var slots = [(HostProtocol.slotsHeader,
+                      "\(generation) \(host?.capacity ?? 0) \(host?.active ?? 0) \(host?.held ?? 0)")]
+        if let limit = await scheduler.limit(of: hostID) {
+            slots.append((HostProtocol.limitedHeader, String(format: "%.1f", max(0, limit.until.timeIntervalSinceNow))))
+        }
         func reply(_ status: Int, _ outcome: String, _ body: Data,
                    _ headers: [(name: String, value: String)] = []) -> HTTPResponse {
             HTTPResponse(status: status, headers: [("Content-Type", "application/json"),
-                                                   (HostProtocol.outcomeHeader, outcome), slots] + headers, body: body)
+                                                   (HostProtocol.outcomeHeader, outcome)] + slots + headers, body: body)
         }
         switch outcome {
         case .completed(let result, let model):

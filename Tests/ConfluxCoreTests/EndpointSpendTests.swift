@@ -134,6 +134,25 @@ import Testing
         #expect(host.limits.today == EndpointSpend(day: Calendar.current.startOfDay(for: Date()), requests: 1))
     }
 
+    @Test func aRequestThatNeverComesBackIsCountedAsSuch() async throws {
+        // Sent, so perhaps billed, and timed out before any answer said
+        // what for.
+        let upstream = try await Upstream.start { _ in
+            try? await Task.sleep(for: .seconds(5))
+            return Upstream.chat("too late")
+        }
+        defer { upstream.stop() }
+        let host = testHost(testEndpoint(upstream.url))
+        await host.start()
+        await #expect(throws: HostError.self) {
+            try await host.complete(chatBody(extra: ["n": 2]), timeout: 0.3)
+        }
+        let today = host.limits.today
+        #expect(today.requests == 2)
+        #expect(today.promptTokens == 0)
+        #expect(today.unreported == 2)
+    }
+
     // MARK: Days
 
     @Test func persistsAcrossARestart() async throws {
@@ -199,6 +218,50 @@ import Testing
         _ = try await host.complete(chatBody(), timeout: 10)
         #expect(host.limits.today == EndpointSpend(day: midnight, requests: 1, promptTokens: 5, completionTokens: 2,
                                                    tiers: ["flex": 1]))
+    }
+
+    @Test func limitsBeingReplacedStillAddToTheDay() async throws {
+        // The owner edits the endpoint while a request runs: new limits
+        // start from the day so far, and the old ones finish the request.
+        let start = try #require(calendar.date(from: DateComponents(year: 2030, month: 12, day: 6, hour: 9)))
+        let usage = usageFile()
+        let endpoint = testEndpoint("http://127.0.0.1:9/v1/chat/completions")
+        let old = EndpointLimits(endpoint: endpoint, clock: { start }, calendar: calendar, usage: usage)
+        #expect(old.take() == nil)
+        let new = EndpointLimits(endpoint: endpoint, clock: { start }, calendar: calendar, usage: usage)
+        #expect(new.usedToday == 1)
+        #expect(new.take() == nil)
+        new.bill(Billed(promptTokens: 10, completionTokens: 1, tier: "flex"))
+        old.bill(Billed(promptTokens: 100, completionTokens: 20, tier: "flex"))
+        #expect(new.take() == nil)
+        let expected = EndpointSpend(day: calendar.startOfDay(for: start), requests: 3, promptTokens: 110,
+                                     completionTokens: 21, tiers: ["flex": 2])
+        #expect(new.today == expected)
+        #expect(old.today == expected)
+        let relaunched = EndpointLimits(endpoint: endpoint, clock: { start }, calendar: calendar,
+                                        usage: EndpointUsage(url: usage.url))
+        #expect(relaunched.today == expected)
+    }
+
+    @Test func savesTheNewestDayWhateverOrderTheyFinish() async throws {
+        let start = try #require(calendar.date(from: DateComponents(year: 2030, month: 12, day: 6, hour: 9)))
+        let usage = usageFile()
+        let endpoint = testEndpoint("http://127.0.0.1:9/v1/chat/completions", perMinute: 1000)
+        let limits = EndpointLimits(endpoint: endpoint, clock: { start }, calendar: calendar, usage: usage)
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<200 {
+                group.addTask {
+                    _ = limits.take()
+                    limits.bill(Billed(promptTokens: 3, completionTokens: 1, tier: "default"))
+                }
+            }
+        }
+        let expected = EndpointSpend(day: calendar.startOfDay(for: start), requests: 200, promptTokens: 600,
+                                     completionTokens: 200, tiers: ["default": 200])
+        #expect(limits.today == expected)
+        usage.flush()
+        let saved = try JSONDecoder().decode([String: EndpointSpend].self, from: Data(contentsOf: usage.url))
+        #expect(saved[endpoint.id.uuidString] == expected)
     }
 
     @Test func anAnswerAfterMidnightCountsForTheNewDay() throws {

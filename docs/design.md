@@ -791,7 +791,13 @@ device, `apple` for Apple's model.
   slot since it started (`free_seconds`), the slot-seconds it has spent
   running requests and offered since it started (`busy_slot_seconds`,
   `slot_seconds`, [Monitoring](#monitoring)), the hardware it runs on
-  (`hardware`, below), and `generation`, which counts its status changes.
+  (`hardware`, below), none for a paid endpoint's model, `limited_seconds`
+  with the reason in `detail` for a host allowed no request until then,
+  such as a paid endpoint that has used its requests
+  ([This Mac only, or shared](#this-mac-only-or-shared)), and `generation`,
+  which counts its status changes. A gateway from before `limited_seconds`
+  reads such a host as available with no capacity, for a wait of a minute
+  or less, or paused, for longer.
   The model carries its `contextTokens` per slot, its `tags` and `answers`,
   `asked` or `backstop`, as well ([Capabilities and tags](#capabilities-and-tags),
   [What `any` promises](#what-any-promises)), the last two left out when
@@ -837,7 +843,9 @@ device, `apple` for Apple's model.
   as the host saw it, and a refusal the model that refused.
   `Conflux-Slots: <generation> <capacity> <active> <held>` says how the
   host's slots stand once the request has left its slot, so the gateway can
-  send the next request without waiting for the status that says the same.
+  send the next request without waiting for the status that says the same,
+  and `Conflux-Limited: <seconds>`, for a host allowed no request now, how
+  long until its next ([This Mac only, or shared](#this-mac-only-or-shared)).
 - `POST /conflux/0/cancel`, with `Conflux-Request-ID`: stops that completion,
   running or waiting for a slot, and its answer says `cancelled` once it has
   left its slot. In-process, generation stops at the next token. A cancel
@@ -1101,11 +1109,11 @@ pretend every engine accepts the same requests.
 
 ## Paid endpoints
 
-> **Status: steps 1 to 3 built** ([plan.md](plan.md#paid-endpoints)): an
-> endpoint host, with the presets, limits, keys and self-check, this Mac
-> only, each paid model's **Answers** setting, a backstop by default, and
-> each endpoint's spend by the day ([What's built](#whats-built)). Sharing
-> is planned.
+> **Status: steps 1 to 4 built** ([plan.md](plan.md#paid-endpoints)): an
+> endpoint host, with the presets, limits, keys and self-check, each paid
+> model's **Answers** setting, a backstop by default, each endpoint's spend
+> by the day, and sharing an endpoint with the owner's devices
+> ([What's built](#whats-built)).
 
 A gateway can also send requests to an OpenAI-compatible API that its owner
 pays for: Amazon Bedrock, OpenRouter, or any other service with the same
@@ -1208,7 +1216,8 @@ It's still treated as paid: conflux can't tell what the proxy spends.
 **Each key is kept in the keychain as `ThisDeviceOnly`**, never synced, on
 the Mac that added the endpoint, and readable after the first unlock, so the
 gateway can use it while the Mac is locked. It's never written to a log, the
-mesh log, `/health` or the window, and never sent to a peer. Built from
+mesh log, `/health` or the window, and never sent to a peer, even for an
+endpoint shared with one: an answer that echoes it has it taken out first. Built from
 source, with no keychain, it's in a file only the user can read, like the
 gateway's token.
 
@@ -1218,13 +1227,37 @@ Each endpoint is one or the other, as its owner chooses, and starts as
 **This Mac only**: only this Mac's gateway uses it.
 
 **Shared with my devices**, it's one more host this device serves, listed in
-`/conflux/0/host` beside its model file and Apple's model
+`/conflux/0/host` after its model file and Apple's model
 ([The host protocol](#the-host-protocol)), its model marked `paid`. Peers'
 gateways send it requests over iroh, and this Mac forwards them, so the key
 never leaves it. Its rate limit and daily cap are counted here, for every
 gateway together, since admission belongs to the host. Two Macs that each
 add the same account and share it are two hosts with two limits, and can
 spend twice as much, and the window says so beside the setting.
+
+Sharing is off unless the owner turns it on, endpoint by endpoint, since
+each request a peer sends costs the owner money. A peer's gateway sees
+the model as this Mac's own gateway does, with its tags, `paid`, `remote`
+and its **Answers** setting, a backstop by default, and no hardware, and
+schedules it the same way: nothing sent ahead, no hedged copies, never for
+`local`. The host keeps the rules too, whatever sent the request: a
+backstop declines a request no gateway marked for it, and a remote model
+declines one whose `model` asks for `local`, `unsuitable` with `local_only`,
+at no cost.
+
+**The limits reach every gateway.** A host out of requests says so in its
+status, `limited_seconds` beside the reason, so each gateway waits for its
+next allowed request as this Mac's does, sends the request elsewhere, or
+answers `429` with `Retry-After` before the deadline. A request that
+arrives just after the last allowed one is answered `busy`, with
+`Conflux-Limited` saying how long until the next, so the gateway that sent
+it knows at once. Busy isn't a fault, so no gateway counts the host as
+failing for keeping its limits.
+
+The endpoint is served to peers while its Mac runs the gateway and the
+mesh: only a gateway serves endpoints. Sharing it, or no longer, doesn't
+replace the host, so requests it's running finish, and peers hear of the
+change in the next status.
 
 An iPad runs no gateway and serves no endpoint.
 
@@ -1330,7 +1363,7 @@ why it went there, in `Conflux-Backstop`: `declined`, `deadline` or
 
 ### What's built
 
-Steps 1 to 3 of [the plan](plan.md#paid-endpoints):
+Steps 1 to 4 of [the plan](plan.md#paid-endpoints), steps 1 and 2 first:
 
 - **An `Endpoint`, saved with the node's other settings**: its name,
   preset, whole URL, fields, rate, daily cap, optional slots, This Mac only,
@@ -1381,11 +1414,36 @@ Steps 1 to 3 of [the plan](plan.md#paid-endpoints):
   change, and remembered against a hash of the URL, fields, model settings
   and key. A failure that wasn't the model's, no answer or `429`, isn't
   remembered, and the check runs again five minutes later.
-- **Spend**, as [Spend](#spend) says: `EndpointLimits` keeps an
-  `EndpointSpend` for the day beside its budget, adds each answer's
-  `Billed` tokens and tier, and saves both with `EndpointUsage`. A host
-  reports it as `spend`, which `HostSnapshot` carries to `/health` and the
-  window. Hosts that spend nothing report none.
+
+Step 3, [spend](#spend):
+
+- **One `EndpointSpend` for each endpoint and day**, in the node's
+  `EndpointUsage`, which `EndpointLimits` adds to: a request taken, each
+  answer's `Billed` tokens and tier, and a request that never came back. A
+  serial writer saves the newest to `endpoint-usage.json`, off the lock
+  that reading it takes.
+- **`spend` on a host**, nil but for an `EndpointHost`, which
+  `HostSnapshot` carries to `/health` and the window.
+
+Step 4, [sharing](#this-mac-only-or-shared):
+
+- **Sharing**, `this_mac_only` on each `Endpoint`, true unless its owner
+  turns on **Share with my devices** in the editor, or writes `false` in the
+  file `conflux serve --endpoints` reads. The node lists each shared
+  model's host in `hosts`, after its own, and announces the change; the
+  model, its key and its limits stay in the one `EndpointHost`, so a
+  peer's requests run through `Scheduler.run` into the same
+  `EndpointLimits` as this Mac's, `n` choices counted as `n`.
+- **Limits in the host protocol**: `limited_seconds` in the status, and
+  `Conflux-Limited` on a completion's answer, which a peer's `RemoteHost`
+  reads as `limited(until:)`, so its scheduler treats the host as this
+  Mac's does. A request refused by the limits reaches the peer as `busy`
+  with `Retry-After` until the next allowed request.
+- **The host keeps the rules**: no request held for a paid host, even one
+  marked `Conflux-Prefetch`, and a remote model declines a body asking for
+  `local`. A paid model's status reports no hardware.
+- **Keys** taken out of every answer that echoes one, a `200` included,
+  before it goes to a client, a log or a peer.
 
 ### Spend
 
@@ -1400,6 +1458,12 @@ Chat Completions doesn't return it.
 - **Counted for the endpoint, by the day**, as the cap is: its models share
   one tally, which starts again at local midnight and is kept between
   launches with the day's count of requests, in `endpoint-usage.json`.
+  Each request adds to it, so an endpoint the owner edits while a request
+  is running still counts what that request spends. Saving it never holds
+  up reading it.
+- **Counted on the Mac that holds the key.** A shared endpoint's requests
+  from every gateway are forwarded, and counted, there. A peer's gateway
+  shows its host with no `spend`.
 - **Tokens and tiers are the provider's word**, read from each answer's
   `usage` and `service_tier`, top level or inside `usage`, whatever conflux
   then makes of the answer: one it declines, or can't read, was still
@@ -1411,8 +1475,10 @@ Chat Completions doesn't return it.
   that names more than eight tiers in a day has the rest counted as
   `other`.
 - **An answer that names no tokens** is counted as `without_usage`, so a
-  shortfall against the provider's count says why. An error that names
-  none is taken as unbilled.
+  shortfall against the provider's count says why, and so is a request
+  sent that never came back: one that timed out, was cancelled when its
+  client hung up, or lost its connection. Either may have been billed. An
+  error that names no tokens is taken as unbilled.
 - **The self-check's requests count**, since they're paid for too.
 
 ## Expectations

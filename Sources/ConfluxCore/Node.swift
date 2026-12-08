@@ -211,6 +211,9 @@ public final class ConfluxNode: @unchecked Sendable {
     /// Each endpoint's limits, shared by its models, and what they were
     /// made from.
     private var endpointLimits: [UUID: (limits: EndpointLimits, signature: String)] = [:]
+    /// The host IDs of the endpoints' models their owner shares with their
+    /// other devices, which peers' gateways may send requests to.
+    private var sharedEndpoints: [String] = []
     private let endpointUsage = EndpointUsage()
     private let endpointChecks = EndpointChecks()
     #endif
@@ -510,7 +513,18 @@ public final class ConfluxNode: @unchecked Sendable {
     /// Tells peers' gateways, through the host service, which hosts and
     /// files this device serves now.
     private func announce() {
-        lock.withLock { hostService }?.update(hostIDs: localHosts.map(\.id), files: servedFiles)
+        lock.withLock { hostService }?.update(hostIDs: servedHostIDs, files: servedFiles)
+    }
+
+    /// The hosts this device serves its peers' gateways: its own, the model
+    /// file's first, then the paid endpoints' models its owner shares,
+    /// which this Mac forwards to, so their keys stay here.
+    private var servedHostIDs: [String] {
+        var ids = localHosts.map(\.id)
+        #if os(macOS)
+        ids += lock.withLock { sharedEndpoints }
+        #endif
+        return ids
     }
 
     /// Why this device's model has fewer slots than asked for, when it does.
@@ -613,7 +627,7 @@ public final class ConfluxNode: @unchecked Sendable {
         // so peers hear "serves no model" rather than nothing.
         // And the files of the model it serves, the starter model's
         // included, for peers to copy. None for Apple's model.
-        let handler = HostService(scheduler: scheduler, hostIDs: localHosts.map(\.id), files: servedFiles)
+        let handler = HostService(scheduler: scheduler, hostIDs: servedHostIDs, files: servedFiles)
         lock.withLock { hostService = handler }
         let service: HTTPServer
         let exposure: Mesh.Exposure
@@ -783,6 +797,10 @@ public final class ConfluxNode: @unchecked Sendable {
     /// changed model runs its self-check; one that hasn't changed takes the
     /// result it last had. An endpoint with a problem (`Endpoint.problem`)
     /// is left out, and the event log says why.
+    ///
+    /// The models of an endpoint its owner shares are served to peers'
+    /// gateways too, and peers hear of them in the next status. Sharing it,
+    /// or no longer, changes nothing else, so it doesn't replace the host.
     public func setEndpoints(_ endpoints: [Endpoint]) async {
         var wanted: [String: (endpoint: Endpoint, model: EndpointModel, key: EndpointKey?, problem: String?,
                               signature: String)] = [:]
@@ -793,7 +811,9 @@ public final class ConfluxNode: @unchecked Sendable {
         for endpoint in endpoints where endpoint.problem == nil && names.filter({ $0 == endpoint.name }).count == 1 {
             var key: EndpointKey?, problem: String?
             do throws(EndpointKeys.Problem) { key = try EndpointKeys.key(for: endpoint) } catch { problem = "\(error)" }
-            let settings = (try? encoder.encode(endpoint)).map { String(decoding: $0, as: UTF8.self) } ?? ""
+            var unshared = endpoint
+            unshared.thisMacOnly = true
+            let settings = (try? encoder.encode(unshared)).map { String(decoding: $0, as: UTF8.self) } ?? ""
             for model in endpoint.models {
                 let id = EndpointHost.hostID(endpoint: endpoint.name, model: model.upstreamID)
                 wanted[id] = (endpoint, model, key, problem,
@@ -801,8 +821,9 @@ public final class ConfluxNode: @unchecked Sendable {
             }
         }
         for problem in problems { events?.record("node", "endpoint not served: \(problem)") }
+        let shared = wanted.filter { $0.value.endpoint.shared }.keys.sorted()
 
-        let (gone, added) = lock.withLock { () -> ([EndpointHost], [EndpointHost]) in
+        let (gone, added, sharing) = lock.withLock { () -> ([EndpointHost], [EndpointHost], Bool) in
             var gone: [EndpointHost] = []
             for (id, served) in endpointHosts where wanted[id]?.signature != served.signature {
                 gone.append(served.host)
@@ -825,7 +846,9 @@ public final class ConfluxNode: @unchecked Sendable {
             }
             let used = Set(endpointHosts.values.map(\.host.endpoint.id))
             endpointLimits = endpointLimits.filter { used.contains($0.key) }
-            return (gone, added)
+            let sharing = shared != sharedEndpoints || !gone.isEmpty || !added.isEmpty
+            sharedEndpoints = shared
+            return (gone, added, sharing)
         }
         for host in gone {
             await scheduler.retire(hostID: host.id, cancelling: true)
@@ -835,6 +858,9 @@ public final class ConfluxNode: @unchecked Sendable {
             await scheduler.add(host)
             Task { await host.start() }
         }
+        // Peers hear of a shared host once it's in the scheduler, and stop
+        // asking for one that's gone.
+        if sharing { announce() }
     }
     #endif
 

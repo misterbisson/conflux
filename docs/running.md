@@ -246,7 +246,7 @@ A gateway can also send requests to a paid, OpenAI-compatible API: Amazon
 Bedrock through its Mantle endpoint, OpenRouter, or any URL, such as a
 proxy you run on loopback ([design.md](design.md#paid-endpoints)). **Every
 request to one leaves this Mac and costs money.** Only this Mac's gateway
-uses it, for now.
+uses it, unless you [share it with your devices](#sharing-an-endpoint-with-your-devices).
 
 Each paid model has the same **Answers** setting as the mesh's own models,
 set beside its tags:
@@ -310,11 +310,14 @@ requests used since local midnight, the tokens its answers said they read
 and wrote, and the requests billed at each service tier the provider named,
 such as Bedrock's `flex`. Tokens and tiers are the provider's own word,
 from each answer's `usage` and `service_tier`, and are kept with the
-day's count when conflux quits. An answer that names no tokens is counted
-in `without_usage`, so tokens that fall short say why. The self-check's
+day's count when conflux quits. An answer that names no tokens, or a request
+that never came back, timed out or cancelled, is counted in
+`without_usage`, so tokens that fall short say why. The self-check's
 requests count too. Tokens undercount a model that reasons before it
 answers, whose reasoning is billed but not returned. Dollars aren't shown:
-they need prices, which Bedrock doesn't send.
+they need prices, which Bedrock doesn't send. A shared endpoint's spend is
+counted, and shown, on the Mac that holds its key, whichever gateway sent
+the request.
 
 ```json
 "spend": {
@@ -354,7 +357,33 @@ What a preset fills in may be left out: a Bedrock endpoint's `url` and
 `content_filter`, which is true unless you say otherwise, since most
 providers moderate, and `answers`, `backstop` unless you say `any` or
 `asked`. `slots` sets an endpoint's slots, and `fields` its
-fields, in full.
+fields, in full. `"this_mac_only": false` shares it with your devices.
+
+#### Sharing an endpoint with your devices
+
+Each endpoint is **This Mac only** unless you turn on **Share with my
+devices** in its editor. Shared, your other devices' gateways can send its
+models requests, as they send your models' ([design.md](design.md#this-mac-only-or-shared)):
+
+- **The key stays on this Mac.** Their requests come to this Mac over the
+  mesh, and this Mac sends them on. Nothing your devices receive holds the
+  key, even an answer that echoes it.
+- **One set of limits.** The requests a minute and a day count every
+  gateway's requests together, this Mac's and your devices', `n` choices as
+  `n`. When they're used, every gateway waits for the next allowed request,
+  sends the request elsewhere, or answers `429` with `Retry-After`, and
+  none counts the endpoint as failing.
+- **The same settings everywhere.** Its models answer as you set them, a
+  backstop by default, never for `local`, and show `paid` in each gateway's
+  `/v1/models`.
+- **While this Mac serves.** A shared endpoint is served while this Mac runs
+  its gateway and the mesh. Sharing it, or no longer, changes nothing else:
+  the self-check isn't run again, and requests running finish.
+
+Another Mac that adds the same account and shares it is another endpoint,
+with limits of its own, so together the two can spend twice as much. An
+iPad runs no gateway, so it neither adds an endpoint nor sends one requests:
+endpoints on an iPad are left for later.
 
 ## Pointing a client at it
 
