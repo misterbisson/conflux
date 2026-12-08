@@ -162,7 +162,13 @@ public final class EndpointHost: InferenceHost, @unchecked Sendable {
             self.set(.starting("checking that the model reads its input"))
             do {
                 let (request, _) = try self.rewrite(body)
-                let answer = try await self.send(request, timeout: 120)
+                let answer: Answer
+                do {
+                    answer = try await self.send(request, timeout: 120)
+                } catch {
+                    self.limits.unanswered()
+                    throw error
+                }
                 self.bill(answer, count: 1)
                 switch answer.status {
                 case 200..<300:
@@ -213,7 +219,14 @@ public final class EndpointHost: InferenceHost, @unchecked Sendable {
         // That may have been its last request for now.
         if limits.limited != nil { changed() }
         let started = Date()
-        let answer = try await send(request, timeout: timeout)
+        let answer: Answer
+        do {
+            answer = try await send(request, timeout: timeout)
+        } catch {
+            // Sent, and maybe billed, with nothing back to say what for.
+            limits.unanswered(count: count)
+            throw error
+        }
         bill(answer, count: count)
         return try interpret(answer, asked: object, seconds: Date().timeIntervalSince(started))
     }

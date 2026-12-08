@@ -94,11 +94,12 @@ public final class EndpointLimits: @unchecked Sendable {
     private let lock = NSLock()
     private var budget: RequestBudget
     private let clock: @Sendable () -> Date
-    private let usage: EndpointUsage?
+    /// Where the endpoint's day is counted: shared by every
+    /// `EndpointLimits` for it, so one that's being replaced still adds
+    /// what it finishes.
+    private let usage: EndpointUsage
     private let endpointID: UUID
-    /// Tokens and tiers the endpoint's answers reported, for the day it
-    /// names. Its count of requests is the budget's.
-    private var tally: EndpointSpend
+    private let calendar: Calendar
     /// After a `429`: nothing until then.
     private var busyUntil: Date?
     /// The next backoff when the endpoint says busy without `Retry-After`:
@@ -108,14 +109,14 @@ public final class EndpointLimits: @unchecked Sendable {
     public init(endpoint: Endpoint, clock: @escaping @Sendable () -> Date = { Date() },
                 calendar: Calendar = .current, usage: EndpointUsage? = nil) {
         self.clock = clock
+        let usage = usage ?? EndpointUsage.inMemory()
         self.usage = usage
+        self.calendar = calendar
         endpointID = endpoint.id
         let now = clock()
-        let today = usage?.today(for: endpoint.id, on: now, calendar: calendar)
-            ?? EndpointSpend(day: calendar.startOfDay(for: now))
         budget = RequestBudget(perMinute: endpoint.requestsPerMinute, perDay: endpoint.requestsPerDay, now: now,
-                               calendar: calendar, used: today.requests)
-        tally = today
+                               calendar: calendar,
+                               used: usage.today(for: endpoint.id, on: now, calendar: calendar)?.requests ?? 0)
     }
 
     public var now: Date { clock() }
@@ -130,13 +131,13 @@ public final class EndpointLimits: @unchecked Sendable {
     /// when they may not be sent, and why.
     public func take(_ count: Int = 1) -> (until: Date, reason: String)? {
         let now = clock()
-        return lock.withLock { () -> (until: Date, reason: String)? in
+        let limited = lock.withLock { () -> (until: Date, reason: String)? in
             if let limited = limit(budget.check(count, at: now)) { return limited }
             _ = budget.take(count, at: now)
-            // Saved under the lock, so the saves are in order.
-            usage?.record(spend(at: now), by: endpointID)
             return nil
         }
+        if limited == nil { usage.add(to: endpointID, at: now, calendar: calendar) { $0.requests += count } }
+        return limited
     }
 
     /// Adds what an answer says it billed to today's tally: its tokens, and
@@ -144,9 +145,8 @@ public final class EndpointLimits: @unchecked Sendable {
     /// tokens is counted as one, so a tally short of the provider's says
     /// why.
     public func bill(_ billed: Billed, count: Int = 1) {
-        let count = max(1, count), now = clock()
-        lock.withLock {
-            var today = spend(at: now)
+        let count = max(1, count)
+        usage.add(to: endpointID, at: clock(), calendar: calendar) { today in
             today.promptTokens += billed.promptTokens ?? 0
             today.completionTokens += billed.completionTokens ?? 0
             if var tier = billed.tier {
@@ -155,28 +155,26 @@ public final class EndpointLimits: @unchecked Sendable {
                 today.tiers[tier, default: 0] += count
             }
             if billed.promptTokens == nil && billed.completionTokens == nil { today.unreported += count }
-            tally = today
-            usage?.record(today, by: endpointID)
         }
+    }
+
+    /// A request sent that never came back, such as one that timed out or
+    /// was cancelled: the provider may have billed it, and nothing says
+    /// what for, so it's counted as an answer without token counts.
+    public func unanswered(count: Int = 1) {
+        bill(Billed(), count: count)
     }
 
     /// Today's requests, tokens and tiers, as of now.
     public var today: EndpointSpend {
-        lock.withLock { spend(at: clock()) }
+        let now = clock()
+        return usage.today(for: endpointID, on: now, calendar: calendar)
+            ?? EndpointSpend(day: calendar.startOfDay(for: now))
     }
 
     /// The rate, in requests a minute, and the cap, in requests a day.
     public var rate: (perMinute: Int, perDay: Int) {
         lock.withLock { (budget.perMinute, budget.perDay) }
-    }
-
-    /// Today's tally, started afresh once the day has turned. Called with
-    /// the lock held.
-    private func spend(at now: Date) -> EndpointSpend {
-        let day = budget.calendar.startOfDay(for: now)
-        var today = tally.day == day ? tally : EndpointSpend(day: day)
-        today.requests = budget.day == day ? budget.used : 0
-        return today
     }
 
     /// Why `count` requests at once can never be sent, or nil when they can.
@@ -339,15 +337,44 @@ public struct Billed: Sendable, Equatable {
 }
 
 /// Each endpoint's day, kept between launches, so quitting conflux doesn't
-/// reset the daily cap, or the day's tokens.
+/// reset the daily cap, or the day's tokens. Counts are added here, one tally
+/// for each endpoint, so every `EndpointLimits` for it adds to the same day.
+///
+/// Saved off the caller's thread: a change marks the tally changed, and a
+/// serial writer saves the newest, so the saves are in order and nothing
+/// that reads the tally waits for the disk.
 public final class EndpointUsage: @unchecked Sendable {
     public let url: URL
+    /// False for a tally kept only in memory.
+    private let saves: Bool
     private let lock = NSLock()
     private var days: [String: EndpointSpend]
+    /// Changes made, and the change the file last saved.
+    private var changes = 0
+    private var saved = 0
 
-    public init(url: URL = EndpointUsage.defaultURL) {
+    /// Every save, in order, for every file: one starting up waits for the
+    /// saves before it.
+    private static let writer = DispatchQueue(label: "conflux.endpoint-usage")
+
+    public convenience init(url: URL = EndpointUsage.defaultURL) {
+        self.init(url: url, saves: true)
+    }
+
+    private init(url: URL, saves: Bool) {
         self.url = url
+        self.saves = saves
+        guard saves else {
+            days = [:]
+            return
+        }
+        Self.writer.sync {}
         days = (try? JSONDecoder().decode([String: EndpointSpend].self, from: Data(contentsOf: url))) ?? [:]
+    }
+
+    /// A tally that isn't saved, for limits given none.
+    static func inMemory() -> EndpointUsage {
+        EndpointUsage(url: URL(filePath: "/dev/null"), saves: false)
     }
 
     public static var defaultURL: URL {
@@ -355,7 +382,7 @@ public final class EndpointUsage: @unchecked Sendable {
             .appending(path: "conflux/endpoint-usage.json")
     }
 
-    /// The endpoint's day as saved, if it's the day `now` is in.
+    /// The endpoint's day as counted, if it's the day `now` is in.
     func today(for endpoint: UUID, on now: Date, calendar: Calendar) -> EndpointSpend? {
         lock.withLock {
             guard let day = days[endpoint.uuidString], day.day == calendar.startOfDay(for: now) else { return nil }
@@ -363,15 +390,35 @@ public final class EndpointUsage: @unchecked Sendable {
         }
     }
 
-    /// Saved under the lock, so a later count is never overwritten by an
-    /// earlier one.
-    func record(_ spend: EndpointSpend, by endpoint: UUID) {
+    /// Changes the endpoint's day, started afresh once the day has turned,
+    /// and saves it soon after.
+    func add(to endpoint: UUID, at now: Date, calendar: Calendar, _ change: (inout EndpointSpend) -> Void) {
+        let day = calendar.startOfDay(for: now)
         lock.withLock {
-            days[endpoint.uuidString] = spend
-            guard let data = try? JSONEncoder().encode(days) else { return }
-            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
-                                                     withIntermediateDirectories: true)
-            try? data.write(to: url, options: .atomic)
+            var today = days[endpoint.uuidString].flatMap { $0.day == day ? $0 : nil } ?? EndpointSpend(day: day)
+            change(&today)
+            days[endpoint.uuidString] = today
+            changes += 1
         }
+        guard saves else { return }
+        Self.writer.async { [self] in save() }
+    }
+
+    /// Saves the newest tally, unless a save before it already did.
+    private func save() {
+        let newest = lock.withLock { () -> (data: Data, change: Int)? in
+            guard changes != saved, let data = try? JSONEncoder().encode(days) else { return nil }
+            return (data, changes)
+        }
+        guard let newest else { return }
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
+                                                 withIntermediateDirectories: true)
+        try? newest.data.write(to: url, options: .atomic)
+        lock.withLock { saved = max(saved, newest.change) }
+    }
+
+    /// Waits for every save asked for so far.
+    func flush() {
+        Self.writer.sync {}
     }
 }
